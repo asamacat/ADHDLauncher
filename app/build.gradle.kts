@@ -13,8 +13,8 @@ android {
     applicationId = "com.example.adhdlauncher"
     minSdk = 26
     targetSdk = 36
-    versionCode = 7
-    versionName = "0.3.7"
+    versionCode = 8
+    versionName = "0.4.0"
   }
 
   val keystorePropsFile = rootProject.file("keystore.properties").takeIf { it.exists() }

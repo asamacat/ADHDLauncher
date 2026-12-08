@@ -1,5 +1,6 @@
 package com.example.adhdlauncher.ui.settings
 
+import android.Manifest
 import android.appwidget.AppWidgetManager
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -98,6 +99,7 @@ import com.example.adhdlauncher.data.ClockPosition
 import com.example.adhdlauncher.data.DiscoverMode
 import com.example.adhdlauncher.data.DisplayMode
 import com.example.adhdlauncher.data.DrawerSortOrder
+import com.example.adhdlauncher.data.GlanceDataSource
 import com.example.adhdlauncher.data.Handedness
 import com.example.adhdlauncher.data.IconStyle
 import com.example.adhdlauncher.data.LauncherPreferences
@@ -1611,6 +1613,48 @@ private fun HomeSettingsView(
     val clockPosition by preferences.clockPosition.collectAsState()
     val showAnchorMemo by preferences.showAnchorMemo.collectAsState()
     val showProactiveGlance by preferences.showProactiveGlance.collectAsState()
+    val glanceEnvTriggersEnabled by preferences.glanceEnvTriggersEnabled.collectAsState()
+    val glanceCalendarEnabled by preferences.glanceCalendarEnabled.collectAsState()
+    val glanceCountdownEnabled by preferences.glanceCountdownEnabled.collectAsState()
+    val glanceOveruseEnabled by preferences.glanceOveruseEnabled.collectAsState()
+    val glanceTransitionEnabled by preferences.glanceTransitionEnabled.collectAsState()
+    val transitionWindowMinutes by preferences.transitionWindowMinutes.collectAsState()
+    val calendarLookaheadMinutes by preferences.calendarLookaheadMinutes.collectAsState()
+    val countdownThresholdMinutes by preferences.countdownThresholdMinutes.collectAsState()
+    val overuseThresholdMinutes by preferences.overuseThresholdMinutes.collectAsState()
+    val homeWifiSsid by preferences.homeWifiSsid.collectAsState()
+    val glanceDataSource = remember(context) { GlanceDataSource(context) }
+    var homeWifiSsidInput by remember(homeWifiSsid) { mutableStateOf(homeWifiSsid) }
+
+    val calendarPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            preferences.setGlanceCalendarEnabled(true)
+            Toast.makeText(context, "カレンダー予定表示を有効にしました", Toast.LENGTH_SHORT).show()
+        } else {
+            preferences.setGlanceCalendarEnabled(false)
+            Toast.makeText(context, "カレンダー権限が許可されなかったため無効のままにします", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val locationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        val fineGranted = results[Manifest.permission.ACCESS_FINE_LOCATION] == true
+        if (fineGranted) {
+            val ssid = glanceDataSource.readCurrentWifiSsid()
+            if (!ssid.isNullOrBlank()) {
+                homeWifiSsidInput = ssid
+                preferences.setHomeWifiSsid(ssid)
+                Toast.makeText(context, "自宅Wi-Fiを「$ssid」に設定しました", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(context, "Wi-Fi SSIDを取得できませんでした（位置情報ONとWi-Fi接続を確認してください）", Toast.LENGTH_LONG).show()
+            }
+        } else {
+            Toast.makeText(context, "Wi-Fi SSID取得には正確な位置情報の権限が必要です", Toast.LENGTH_SHORT).show()
+        }
+    }
     val honeycombEnabled by preferences.honeycombEnabled.collectAsState()
     val honeycombAppCount by preferences.honeycombAppCount.collectAsState()
     val honeycombInnerRadiusDp by preferences.honeycombInnerRadiusDp.collectAsState()
@@ -1761,11 +1805,152 @@ private fun HomeSettingsView(
         )
 
         CleanSwitchRow(
-            title = "先まわり情報（At a Glance もどき）を表示",
-            subtitle = "現在の時間帯によく使うアプリ1件・次のアラーム・バッテリー状態を時計の下に控えめに表示します",
+            title = "先まわり情報（At a Glance）を表示",
+            subtitle = "時間帯学習・アプリ遷移・環境コンテキスト・アラーム等から今必要な1件を控えめに表示します",
             checked = showProactiveGlance,
             onCheckedChange = { preferences.setShowProactiveGlance(it) }
         )
+
+        if (showProactiveGlance) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "At a Glance 詳細設定",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = AccentCyan.copy(alpha = 0.85f),
+                modifier = Modifier.padding(top = 4.dp, bottom = 4.dp)
+            )
+
+            CleanSwitchRow(
+                title = "環境トリガー（外出・イヤホン接続）",
+                subtitle = "外出時は決済・交通系を、イヤホン接続時はメディアアプリを優先表示します",
+                checked = glanceEnvTriggersEnabled,
+                onCheckedChange = { preferences.setGlanceEnvTriggersEnabled(it) }
+            )
+
+            CleanSwitchRow(
+                title = "次の予定（カレンダー・オプトイン）",
+                subtitle = "カレンダー権限を許可すると、直近の予定時刻とタイトルを1行表示します（既定OFF・端末内処理）",
+                checked = glanceCalendarEnabled,
+                onCheckedChange = { enabled ->
+                    if (!enabled) {
+                        preferences.setGlanceCalendarEnabled(false)
+                    } else if (glanceDataSource.hasCalendarPermission()) {
+                        preferences.setGlanceCalendarEnabled(true)
+                    } else {
+                        calendarPermissionLauncher.launch(Manifest.permission.READ_CALENDAR)
+                    }
+                }
+            )
+
+            CleanSwitchRow(
+                title = "就寝前・アラーム前カウントダウン",
+                subtitle = "23:00前や次回アラーム直前に残り時間を控えめに表示します",
+                checked = glanceCountdownEnabled,
+                onCheckedChange = { preferences.setGlanceCountdownEnabled(it) }
+            )
+
+            CleanSwitchRow(
+                title = "使いすぎ控えめ通知（当日利用時間）",
+                subtitle = "エンタメ・SNS等の利用がしきい値を超えると警告色でお知らせします（要 UsageStats 権限）",
+                checked = glanceOveruseEnabled,
+                onCheckedChange = { preferences.setGlanceOveruseEnabled(it) }
+            )
+
+            CleanSwitchRow(
+                title = "次のアプリ遷移予測（A → B）",
+                subtitle = "直前に開いたアプリから続けて起動しやすいアプリをチップで提案します",
+                checked = glanceTransitionEnabled,
+                onCheckedChange = { preferences.setGlanceTransitionEnabled(it) }
+            )
+
+            NumericStepperRow(
+                title = "アプリ遷移予測の有効ウィンドウ (${transitionWindowMinutes}分)",
+                subtitle = "直前アプリからの連続起動を関連付ける制限時間（5〜120分、標準30分）",
+                valueText = "${transitionWindowMinutes}分",
+                onDecrement = { preferences.setTransitionWindowMinutes(transitionWindowMinutes - 5) },
+                onIncrement = { preferences.setTransitionWindowMinutes(transitionWindowMinutes + 5) }
+            )
+
+            if (glanceCalendarEnabled) {
+                NumericStepperRow(
+                    title = "カレンダー先読み時間 (${calendarLookaheadMinutes}分)",
+                    subtitle = "現在時刻から何分先の予定まで表示するか（15〜480分、標準120分）",
+                    valueText = "${calendarLookaheadMinutes}分",
+                    onDecrement = { preferences.setCalendarLookaheadMinutes(calendarLookaheadMinutes - 15) },
+                    onIncrement = { preferences.setCalendarLookaheadMinutes(calendarLookaheadMinutes + 15) }
+                )
+            }
+
+            if (glanceCountdownEnabled) {
+                NumericStepperRow(
+                    title = "カウントダウン開始しきい値 (${countdownThresholdMinutes}分)",
+                    subtitle = "目標時刻の何分前からカウントダウン表示するか（5〜120分、標準30分）",
+                    valueText = "${countdownThresholdMinutes}分",
+                    onDecrement = { preferences.setCountdownThresholdMinutes(countdownThresholdMinutes - 5) },
+                    onIncrement = { preferences.setCountdownThresholdMinutes(countdownThresholdMinutes + 5) }
+                )
+            }
+
+            if (glanceOveruseEnabled) {
+                NumericStepperRow(
+                    title = "使いすぎ通知しきい値 (${overuseThresholdMinutes}分)",
+                    subtitle = "1日の利用時間がこの値以上でヘッドライン警告を表示（10〜240分、標準45分）",
+                    valueText = "${overuseThresholdMinutes}分",
+                    onDecrement = { preferences.setOveruseThresholdMinutes(overuseThresholdMinutes - 5) },
+                    onIncrement = { preferences.setOveruseThresholdMinutes(overuseThresholdMinutes + 5) }
+                )
+            }
+
+            if (glanceEnvTriggersEnabled) {
+                Spacer(modifier = Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = homeWifiSsidInput,
+                    onValueChange = {
+                        homeWifiSsidInput = it
+                        preferences.setHomeWifiSsid(it)
+                    },
+                    label = { Text("自宅 Wi-Fi SSID（任意・端末内のみ保存）", fontSize = 12.sp) },
+                    placeholder = { Text("未入力時はWi-Fi未接続を外出と判定", fontSize = 12.sp) },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = Color.White,
+                        unfocusedTextColor = Color.White,
+                        focusedBorderColor = AccentCyan,
+                        unfocusedBorderColor = Color.White.copy(alpha = 0.25f),
+                        focusedLabelColor = AccentCyan,
+                        unfocusedLabelColor = Color.White.copy(alpha = 0.6f)
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                OutlinedButton(
+                    onClick = {
+                        if (glanceDataSource.hasFineLocationPermission()) {
+                            val ssid = glanceDataSource.readCurrentWifiSsid()
+                            if (!ssid.isNullOrBlank()) {
+                                homeWifiSsidInput = ssid
+                                preferences.setHomeWifiSsid(ssid)
+                                Toast.makeText(context, "自宅Wi-Fiを「$ssid」に設定しました", Toast.LENGTH_SHORT).show()
+                            } else {
+                                Toast.makeText(context, "Wi-Fi SSIDを取得できませんでした（位置情報ONとWi-Fi接続を確認してください）", Toast.LENGTH_LONG).show()
+                            }
+                        } else {
+                            locationPermissionLauncher.launch(
+                                arrayOf(
+                                    Manifest.permission.ACCESS_FINE_LOCATION,
+                                    Manifest.permission.ACCESS_COARSE_LOCATION
+                                )
+                            )
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("現在のWi-Fiを自宅に設定（正確な位置情報権限を使用）", fontSize = 12.sp)
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+            }
+        }
 
         CleanSwitchRow(
             title = "「今スマホを開いた目的メモ」を表示",

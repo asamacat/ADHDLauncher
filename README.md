@@ -5,7 +5,7 @@
 [![Android CI](https://img.shields.io/badge/Android_CI-Gradle_9_%2F_JDK_17-3DDC84?logo=android)](.github/workflows/android-ci.yml)
 [![Min SDK](https://img.shields.io/badge/API-26%2B-blue)](app/build.gradle.kts)
 [![Target SDK](https://img.shields.io/badge/Target_SDK-36-brightgreen)](app/build.gradle.kts)
-[![Version](https://img.shields.io/badge/Version-v0.3.7-94A88B)](https://github.com/asamacat/ADHDLauncher/releases)
+[![Version](https://img.shields.io/badge/Version-v0.4.0-94A88B)](https://github.com/asamacat/ADHDLauncher/releases)
 [![License](https://img.shields.io/badge/License-Apache_2.0-orange.svg)](LICENSE)
 
 > **日本語概要**: ADHD傾向やスマホ依存（「無意識にSNSやショート動画を開いてしまうドーパミンループ」）を防ぐために設計された、完全無料・完全ローカルプライバシー・OLED省電力のミニマルAndroidホームアプリです。
@@ -45,8 +45,18 @@ ADHD Launcher does not use cloud analytics. All behavioral learning runs strictl
 
 $$\text{contextScore} = 3 \times \text{count}(h_{\text{now}}) + 1 \times \text{count}(h_{\text{prev}}) + 1 \times \text{count}(h_{\text{next}})$$
 
-### 3. Hybrid Ranking Priority / ランキング優先順位の仕様
-OS 標準の `UsageStatsManager`（直近 30 日間のフォアグラウンド利用統計: `systemUsageScore`）も組み合わせ、以下のルールで優先度を決定します：
+### 3. Seasonal / Monthly Calendar & Transition Layers (`v0.4.0` Local Learning v2)
+曜日×時間帯の 12 バケットに加え、以下の 2 層をすべて端末内（`adhd_app_usage.xml`）で学習します：
+
+- **月別・月初・月末コンテキスト (`computeCalendarScore`)**:
+  - **月別平滑化スコア (`ctx_m01_<pkg>` 〜 `ctx_m12_<pkg>`)**: 当月 `×2` ＋ 前月 `×1` ＋ 翌月 `×1` で季節変動（確定申告・年次手続等）を平滑化。
+  - **月初 / 月末ブースト**: 毎月 **1〜5日**（`ctx_bom_<pkg>`）・**25日以降**（`ctx_eom_<pkg>`）に起動したアプリに `×3` の加点を行い、請求・決済・勤怠締切アプリを優先浮上させます。
+- **1-step アプリ遷移学習 (`trn_<prev>__<next>`)**:
+  - ユーザー設定ウィンドウ（既定 `30分`、`5〜120分` 可変）以内に `App A → App B` を連続起動したペアをカウント（`>= 2回` で有効提案）。
+  - 直前コンテキスト `last_pkg` / `last_pkg_time` はローカル専用とし、JSON バックアップには含めません（遷移カウント `trn_*` のみバックアップ・復元可能）。
+
+### 4. Hybrid Ranking Priority v2 / ランキング優先順位の仕様
+OS 標準の `UsageStatsManager.queryAndAggregateUsageStats`（直近 30 日間に **直近減衰重み**: 当日〜1日以内 `×4` / 7日以内 `×2` / 8〜30日 `×1` を掛けた `systemUsageScore`）も組み合わせ、時間帯バケット境界を跨いだ際は 1 分ごとのチェックで自動リフレッシュされます。
 
 ---
 
@@ -57,26 +67,32 @@ OS 標準の `UsageStatsManager`（直近 30 日間のフォアグラウンド�
 
 - **ハイブリッド固定スロット（筋肉記憶 × 動的推薦）**:
   - **固定アプリ枠（最優先・最大 4 個）**: 設定画面またはドロワーの長押しメニューで固定したアプリ（カメラ・メモなど）は、使用回数に関係なく常に **内側アークの 1〜4 番目** に配置されます（「いつ開いても同じ場所にある」安心感を確保）。
-  - **動的推薦枠（残りのスロット〜最大 12 個、推奨 7 個）**: 非表示アプリを除外したうえで、以下の優先順で自動選抜されます：
-    1. `contextScore * 2 + launchCount`（降順：今の時間帯の習慣を 2 倍重視 ＋ 通算起動数）
+  - **動的推薦枠（残りのスロット〜最大 12 個、推奨 7 個）**: 非表示アプリを除外したうえで、`rankAppsV2` により以下の優先順で自動選抜されます：
+    1. `contextScore * 3 + calendarScore * 2 + launchCount + recencyBonus`（降順：時間帯学習 ×3 ＋ 月/月初末学習 ×2 ＋ 通算起動数 ＋ 直近起動ブースト）
     2. `contextScore`（降順）
-    3. `lastLaunchTime`（降順：直近開いたアプリ）
-    4. `systemUsageScore`（降順：OS 利用統計）
-    5. `label.lowercase()`（昇順：名前の辞書順）
+    3. `calendarScore`（降順）
+    4. `lastLaunchTime`（降順：直近開いたアプリ）
+    5. `systemUsageScore`（降順：OS 30日直近減衰統計）
+    6. `label.lowercase()`（昇順：名前の辞書順）
 - **エルゴノミクス自動展開**:
   - タップ座標が画面の右・中央・左・上下のどこにあるかに応じて、アイコンが画面外へはみ出ない方向（内側）へ自動的に扇角度を向き直します。
   - 右利きモード時は 1 位が親指に最も近い端へ配置されます。
   - 内側アーク半径（`80〜140dp` / 標準 `108dp`）および外側アーク半径（`140〜230dp` / 標準 `184dp`）は設定画面から調整可能です。
 
-### ② At a Glance もどき：先まわりコンテキスト表示（Proactive At-a-Glance Bar）
-Google Pixel の At a Glance に着想を得て、**外部通信やカレンダー等の高リスク権限を一切要求せず、OS 標準情報と上記の端末内 12 バケット学習のみで動作する低刺激ヘッダ** を時計の下に表示します（`設定 → ホーム画面` で ON/OFF 可能）。
+### ② 適応型 At a Glance：先まわりコンテキスト表示（Adaptive At-a-Glance Bar v2）
+Google Pixel の At a Glance に着想を得て、**外部通信なし・最小権限デフォルト（高リスク権限は明示オプトイン）で優先度キュー評価を行う低刺激ヘッダ** を時計の下に表示します（`設定 → ホーム画面` で各機能の ON/OFF や各種しきい値・自宅 Wi-Fi SSID をカスタマイズ可能）。
 
-- **表示されるコンテキスト情報（1行テキスト）**:
-  - **時間帯コンテキスト**: 現在時刻に応じた静かな時間帯ラベル（`深夜` / `早朝・朝` / `午前` / `午後` / `夕方` / `夜`）
-  - **次回アラーム時刻**: `AlarmManager.nextAlarmClock` から取得し、設定されている次のアラーム時刻（`⏰ HH:mm`）を静かに表示（時間感覚が飛びやすい ADHD 特性を支援）
-  - **バッテリー注意・充電状態**: `ACTION_BATTERY_CHANGED` から読み取り、充電中（`⚡ 充電中 XX%`）または残量 25% 以下の低下時（`🔋 残量 XX%`）のみ控えめに通知
-- **先まわりアプリ提案チップ（`この時間帯の定番: <App>`）**:
-  - 12 バケット学習（＋固定枠）から算出された「今この曜日のこの時間帯に一番使われるアプリ」1 件のみを低刺激なピルで提示し、タップ 1 つでドロワーや扇を開かずに即起動できます。
+- **1行ヘッドライン（優先度キュー評価）**:
+  1. **低バッテリー警告**: 充電中でなく残量 `15%` 以下の場合に `バッテリー XX%・節電推奨` を警告色で表示
+  2. **使いすぎ控えめ通知** *(要 `UsageStats` 権限)*: `MEDIA`/`GAMES`/`COMMUNICATION`/`INTERNET` の当日利用時間が設定しきい値（既定 `45分`）以上で `<App> 今日XX分使用` を表示
+  3. **次の予定** *(既定 OFF / オプトイン `READ_CALENDAR`)*: 設定先読み時間（既定 `120分`）内の直近予定を `HH:mm <予定名>（あとX分）` として表示（タップでカレンダーを起動）
+  4. **時間盲対策カウントダウン**: `23:00` 就寝時刻または `AlarmManager.nextAlarmClock` のアラーム直前（既定 `30分` 以内）に残り分数を表示（アラームタップで時計アプリを起動）
+  5. **通常ステータス**: 次回アラーム時刻またはバッテリー状態（非刺激表示）
+- **1件おすすめ起動チップ（環境×学習優先キュー）**:
+  1. **次のアプリ遷移 (`次に → <App>`)**: 直前に起動したアプリからの 1-step 遷移候補（`>= 2回` 実績、有効ウィンドウ既定 `30分`）
+  2. **外出先モード (`外出先 → <App>`)**: Wi-Fi 未接続、またはオプトインの自宅 Wi-Fi SSID（`ACCESS_FINE_LOCATION` ＋ 端末内限定・バックアップ除外）と異なる場合に `FINANCE` カテゴリ最上位アプリを提示
+  3. **イヤホン接続 (`🎧 <App>`)**: 有線 / Bluetooth A2DP・SCO / BLE オーディオ接続時に `MEDIA` カテゴリ最上位アプリを提示
+  4. **時間学習フォールバック (`この時間 → <App>`)**: 上記非該当時は Local Learning v2 最上位アプリを 1 タップ起動ピルで提示
 
 ---
 

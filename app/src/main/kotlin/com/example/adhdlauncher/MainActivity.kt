@@ -21,9 +21,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import com.example.adhdlauncher.data.AppCategory
 import com.example.adhdlauncher.data.AppInfo
 import com.example.adhdlauncher.data.AppRepository
 import com.example.adhdlauncher.data.DiscoverMode
+import com.example.adhdlauncher.data.GlanceAppCandidates
 import com.example.adhdlauncher.data.LauncherPreferences
 import com.example.adhdlauncher.ui.drawer.DrawerScreen
 import com.example.adhdlauncher.ui.home.HomeScreen
@@ -258,7 +260,12 @@ fun LauncherMain(
     val iconStyle by preferences.iconStyle.collectAsState()
     val honeycombAppCount by preferences.honeycombAppCount.collectAsState()
     val pinnedHoneycombPackages by preferences.pinnedHoneycombPackages.collectAsState()
+    val transitionWindowMinutes by preferences.transitionWindowMinutes.collectAsState()
     val scope = rememberCoroutineScope()
+
+    LaunchedEffect(transitionWindowMinutes) {
+        appRepository.transitionWindowMinutes = transitionWindowMinutes
+    }
 
     // 初回起動時・パッケージ変更時・アイコン変換スタイル変更時に一覧を更新
     LaunchedEffect(packageChangeTrigger, iconStyle) {
@@ -268,8 +275,20 @@ fun LauncherMain(
         )
     }
 
-    // 現在の曜日・時間帯の学習スコア + 利用頻度 + 固定アプリに基づくハニカム候補アプリ
-    val honeycombApps = remember(apps, honeycombAppCount, pinnedHoneycombPackages) {
+    // 時間帯・月別バケットの境界を跨いだ際にもハニカム順を再計算
+    var contextBucketTick by remember { mutableStateOf(appRepository.getContextBucketSignature()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            kotlinx.coroutines.delay(60_000L)
+            val latestSig = appRepository.getContextBucketSignature()
+            if (latestSig != contextBucketTick) {
+                contextBucketTick = latestSig
+            }
+        }
+    }
+
+    // 現在の曜日・時間帯・月の学習スコア + 利用頻度 + 固定アプリに基づくハニカム候補アプリ
+    val honeycombApps = remember(apps, honeycombAppCount, pinnedHoneycombPackages, contextBucketTick) {
         appRepository.getContextualTopApps(apps, honeycombAppCount, pinnedHoneycombPackages)
     }
 
@@ -288,6 +307,16 @@ fun LauncherMain(
             HomeScreen(
                 preferences = preferences,
                 honeycombApps = honeycombApps,
+                allApps = apps,
+                glanceCandidatesProvider = {
+                    val ranked = appRepository.rankAppsV2(apps)
+                    GlanceAppCandidates(
+                        transitionApp = appRepository.getTransitionSuggestion(apps),
+                        financeTopApp = ranked.firstOrNull { it.category == AppCategory.FINANCE },
+                        mediaTopApp = ranked.firstOrNull { it.category == AppCategory.MEDIA },
+                        learnedTopApp = ranked.firstOrNull()
+                    )
+                },
                 appWidgetHost = appWidgetHost,
                 appWidgetManager = appWidgetManager,
                 onAppClick = { app ->

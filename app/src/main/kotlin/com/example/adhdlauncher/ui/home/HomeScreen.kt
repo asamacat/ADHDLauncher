@@ -1,15 +1,16 @@
 package com.example.adhdlauncher.ui.home
 
-import android.app.AlarmManager
 import android.appwidget.AppWidgetHost
 import android.appwidget.AppWidgetManager
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
-import android.os.BatteryManager
+import android.net.Uri
 import android.os.Bundle
+import android.provider.AlarmClock
 import androidx.activity.compose.BackHandler
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
@@ -71,12 +72,19 @@ import com.example.adhdlauncher.data.AppInfo
 import com.example.adhdlauncher.data.ClockPosition
 import com.example.adhdlauncher.data.DiscoverMode
 import com.example.adhdlauncher.data.DisplayMode
+import com.example.adhdlauncher.data.GlanceAppCandidates
+import com.example.adhdlauncher.data.GlanceConfig
+import com.example.adhdlauncher.data.GlanceDataSource
+import com.example.adhdlauncher.data.GlanceHeadlineKind
+import com.example.adhdlauncher.data.GlanceUiState
 import com.example.adhdlauncher.data.Handedness
 import com.example.adhdlauncher.data.LauncherPreferences
 import com.example.adhdlauncher.data.WidgetHorizontalAlignment
 import com.example.adhdlauncher.data.WidgetVerticalPosition
 import com.example.adhdlauncher.ui.util.HexagonShape
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.*
 import kotlin.math.cos
@@ -88,6 +96,10 @@ import kotlin.math.sin
 fun HomeScreen(
     preferences: LauncherPreferences,
     honeycombApps: List<AppInfo>,
+    allApps: List<AppInfo> = honeycombApps,
+    glanceCandidatesProvider: () -> GlanceAppCandidates = {
+        GlanceAppCandidates(learnedTopApp = honeycombApps.firstOrNull())
+    },
     appWidgetHost: AppWidgetHost,
     appWidgetManager: AppWidgetManager,
     onAppClick: (AppInfo) -> Unit,
@@ -119,6 +131,15 @@ fun HomeScreen(
     val homeWidgetScrollableTouch by preferences.homeWidgetScrollableTouch.collectAsState()
     val showAnchorMemo by preferences.showAnchorMemo.collectAsState()
     val showProactiveGlance by preferences.showProactiveGlance.collectAsState()
+    val glanceEnvTriggersEnabled by preferences.glanceEnvTriggersEnabled.collectAsState()
+    val glanceCalendarEnabled by preferences.glanceCalendarEnabled.collectAsState()
+    val glanceCountdownEnabled by preferences.glanceCountdownEnabled.collectAsState()
+    val glanceOveruseEnabled by preferences.glanceOveruseEnabled.collectAsState()
+    val glanceTransitionEnabled by preferences.glanceTransitionEnabled.collectAsState()
+    val calendarLookaheadMinutes by preferences.calendarLookaheadMinutes.collectAsState()
+    val countdownThresholdMinutes by preferences.countdownThresholdMinutes.collectAsState()
+    val overuseThresholdMinutes by preferences.overuseThresholdMinutes.collectAsState()
+    val homeWifiSsid by preferences.homeWifiSsid.collectAsState()
     val idleDimEnabled by preferences.idleDimEnabled.collectAsState()
     val idleDimDelaySec by preferences.idleDimDelaySec.collectAsState()
     val idleDimAlphaPercent by preferences.idleDimAlphaPercent.collectAsState()
@@ -337,12 +358,74 @@ fun HomeScreen(
                 )
             }
 
-            // 1.5 先まわりコンテキスト表示（At a Glance もどき）
+            // 1.5 先まわりコンテキスト表示（At a Glance）
             if (showProactiveGlance) {
+                val localContext = LocalContext.current
+                val glanceDataSource = remember(localContext) { GlanceDataSource(localContext) }
+                var resumeTick by remember { mutableIntStateOf(0) }
+                LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+                    resumeTick++
+                }
+                val glanceConfig = remember(
+                    glanceEnvTriggersEnabled,
+                    glanceCalendarEnabled,
+                    glanceCountdownEnabled,
+                    glanceOveruseEnabled,
+                    glanceTransitionEnabled,
+                    calendarLookaheadMinutes,
+                    countdownThresholdMinutes,
+                    overuseThresholdMinutes,
+                    homeWifiSsid
+                ) {
+                    GlanceConfig(
+                        envTriggersEnabled = glanceEnvTriggersEnabled,
+                        calendarEnabled = glanceCalendarEnabled,
+                        countdownEnabled = glanceCountdownEnabled,
+                        overuseEnabled = glanceOveruseEnabled,
+                        transitionEnabled = glanceTransitionEnabled,
+                        calendarLookaheadMinutes = calendarLookaheadMinutes,
+                        countdownThresholdMinutes = countdownThresholdMinutes,
+                        overuseThresholdMinutes = overuseThresholdMinutes,
+                        homeWifiSsid = homeWifiSsid
+                    )
+                }
+                val glanceUiState by produceState<GlanceUiState?>(
+                    initialValue = null,
+                    currentTime,
+                    resumeTick,
+                    allApps,
+                    glanceConfig
+                ) {
+                    value = withContext(Dispatchers.IO) {
+                        glanceDataSource.build(
+                            config = glanceConfig,
+                            candidates = glanceCandidatesProvider(),
+                            allApps = allApps
+                        )
+                    }
+                }
                 ProactiveGlanceBar(
-                    timeTick = currentTime,
-                    topContextualApp = honeycombApps.firstOrNull(),
-                    onAppClick = onAppClick
+                    state = glanceUiState,
+                    onAppClick = onAppClick,
+                    onHeadlineClick = { state ->
+                        when (state.headline.kind) {
+                            GlanceHeadlineKind.EVENT -> {
+                                val startMs = state.nextEventStartMillis ?: System.currentTimeMillis()
+                                val intent = Intent(Intent.ACTION_VIEW).apply {
+                                    data = Uri.parse("content://com.android.calendar/time/$startMs")
+                                    flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                                }
+                                runCatching { localContext.startActivity(intent) }
+                            }
+                            GlanceHeadlineKind.ALARM_COUNTDOWN -> {
+                                val intent = Intent(AlarmClock.ACTION_SHOW_ALARMS).apply {
+                                    flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                                }
+                                runCatching { localContext.startActivity(intent) }
+                            }
+                            else -> {}
+                        }
+                    }
                 )
                 Spacer(modifier = Modifier.height(10.dp))
             }
@@ -871,67 +954,24 @@ private fun HomeWidgetContainer(
 }
 
 /**
- * 先まわりコンテキスト表示（At a Glance もどき）:
- * 権限不要のシステム情報（時間帯コンテキスト・次回アラーム・バッテリー）と、
- * 12バケット学習に基づく「今の時間帯の定番アプリ」1件を控えめに表示する
+ * 適応型 At a Glance（先まわりコンテキスト表示）:
+ * 優先度キュー（低バッテリー / 使いすぎ / カレンダー予定 / カウントダウン / 通常ステータス）の1行ヘッドラインと、
+ * アプリ遷移・外出先・イヤホン接続・学習スコアに基づく1件のおすすめチップを控えめに表示する
  */
 @Composable
 private fun ProactiveGlanceBar(
-    timeTick: String,
-    topContextualApp: AppInfo?,
-    onAppClick: (AppInfo) -> Unit
+    state: GlanceUiState?,
+    onAppClick: (AppInfo) -> Unit,
+    onHeadlineClick: (GlanceUiState) -> Unit
 ) {
-    val context = LocalContext.current
+    if (state == null) return
 
-    val contextSummary = remember(timeTick) {
-        val parts = mutableListOf<String>()
-        val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
-        val bucketLabel = when (hour) {
-            in 0..3 -> "深夜"
-            in 4..7 -> "早朝・朝"
-            in 8..11 -> "午前"
-            in 12..15 -> "午後"
-            in 16..19 -> "夕方"
-            else -> "夜"
-        }
-        parts.add(bucketLabel)
-
-        val alarmTime = try {
-            val am = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
-            val next = am?.nextAlarmClock
-            if (next != null && next.triggerTime > System.currentTimeMillis()) {
-                SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(next.triggerTime))
-            } else null
-        } catch (_: Exception) {
-            null
-        }
-        if (alarmTime != null) {
-            parts.add("⏰ $alarmTime")
-        }
-
-        val batteryLabel = try {
-            val intent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-            if (intent != null) {
-                val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
-                val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
-                val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
-                val pct = ((level * 100f) / scale).roundToInt().coerceIn(0, 100)
-                val isCharging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
-                    status == BatteryManager.BATTERY_STATUS_FULL
-                when {
-                    isCharging -> "⚡ 充電中 $pct%"
-                    pct in 0..25 -> "🔋 残量 $pct%"
-                    else -> null
-                }
-            } else null
-        } catch (_: Exception) {
-            null
-        }
-        if (batteryLabel != null) {
-            parts.add(batteryLabel)
-        }
-
-        parts.joinToString("  •  ")
+    val isHeadlineClickable = state.headline.kind == GlanceHeadlineKind.EVENT ||
+        state.headline.kind == GlanceHeadlineKind.ALARM_COUNTDOWN
+    val headlineColor = if (state.headline.isWarning) {
+        Color(0xFFFFB74D).copy(alpha = 0.92f)
+    } else {
+        Color.White.copy(alpha = 0.68f)
     }
 
     Column(
@@ -939,15 +979,24 @@ private fun ProactiveGlanceBar(
         modifier = Modifier.fillMaxWidth()
     ) {
         Text(
-            text = contextSummary,
+            text = state.headline.text,
             fontSize = 12.sp,
             fontWeight = FontWeight.Medium,
-            color = Color.White.copy(alpha = 0.65f),
+            color = headlineColor,
             maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            overflow = TextOverflow.Ellipsis,
+            modifier = if (isHeadlineClickable) {
+                Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { onHeadlineClick(state) }
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+            } else {
+                Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+            }
         )
 
-        if (topContextualApp != null) {
+        val chip = state.chip
+        if (chip != null) {
             Spacer(modifier = Modifier.height(6.dp))
             Surface(
                 shape = RoundedCornerShape(20.dp),
@@ -959,17 +1008,17 @@ private fun ProactiveGlanceBar(
                         color = Color(0xFF94A88B).copy(alpha = 0.35f),
                         shape = RoundedCornerShape(20.dp)
                     )
-                    .clickable { onAppClick(topContextualApp) }
+                    .clickable { onAppClick(chip.app) }
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
                 ) {
-                    val bmp = topContextualApp.iconBitmap
+                    val bmp = chip.app.iconBitmap
                     if (bmp != null) {
                         Image(
                             bitmap = bmp,
-                            contentDescription = topContextualApp.label,
+                            contentDescription = chip.app.label,
                             modifier = Modifier
                                 .size(16.dp)
                                 .clip(HexagonShape)
@@ -977,7 +1026,7 @@ private fun ProactiveGlanceBar(
                         Spacer(modifier = Modifier.width(6.dp))
                     }
                     Text(
-                        text = "この時間帯の定番: ${topContextualApp.label}",
+                        text = chip.labelText,
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.Medium,
                         color = Color.White.copy(alpha = 0.85f),

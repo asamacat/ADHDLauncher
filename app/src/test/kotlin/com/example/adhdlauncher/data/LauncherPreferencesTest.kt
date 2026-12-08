@@ -589,4 +589,71 @@ class LauncherPreferencesTest {
         preferences.resetAllSettings()
         assertTrue(preferences.showProactiveGlance.value)
     }
+
+    @Test
+    fun testGlanceV2Preferences_defaultsClampingAndBackupExclusion() {
+        // Defaults
+        assertTrue(preferences.glanceEnvTriggersEnabled.value)
+        assertFalse(preferences.glanceCalendarEnabled.value)
+        assertTrue(preferences.glanceCountdownEnabled.value)
+        assertTrue(preferences.glanceOveruseEnabled.value)
+        assertTrue(preferences.glanceTransitionEnabled.value)
+        assertEquals(30, preferences.transitionWindowMinutes.value)
+        assertEquals(120, preferences.calendarLookaheadMinutes.value)
+        assertEquals(30, preferences.countdownThresholdMinutes.value)
+        assertEquals(45, preferences.overuseThresholdMinutes.value)
+        assertEquals("", preferences.homeWifiSsid.value)
+
+        // Clamping & trimming
+        preferences.setTransitionWindowMinutes(1)
+        assertEquals(5, preferences.transitionWindowMinutes.value)
+        preferences.setTransitionWindowMinutes(500)
+        assertEquals(120, preferences.transitionWindowMinutes.value)
+
+        preferences.setCalendarLookaheadMinutes(5)
+        assertEquals(15, preferences.calendarLookaheadMinutes.value)
+        preferences.setCalendarLookaheadMinutes(999)
+        assertEquals(480, preferences.calendarLookaheadMinutes.value)
+
+        preferences.setCountdownThresholdMinutes(0)
+        assertEquals(5, preferences.countdownThresholdMinutes.value)
+        preferences.setCountdownThresholdMinutes(200)
+        assertEquals(120, preferences.countdownThresholdMinutes.value)
+
+        preferences.setOveruseThresholdMinutes(1)
+        assertEquals(10, preferences.overuseThresholdMinutes.value)
+        preferences.setOveruseThresholdMinutes(500)
+        assertEquals(240, preferences.overuseThresholdMinutes.value)
+
+        preferences.setGlanceCalendarEnabled(true)
+        preferences.setHomeWifiSsid("  Home-5G  ")
+        assertEquals("Home-5G", preferences.homeWifiSsid.value)
+
+        // JSON backup excludes homeWifiSsid while persisting other Glance v2 settings
+        val exportedJson = preferences.exportToJson()
+        val exported = JSONObject(exportedJson)
+        assertFalse(exported.has("key_home_wifi_ssid"))
+        assertTrue(exported.getBoolean("key_glance_calendar_enabled"))
+        assertEquals(120, exported.getInt("key_transition_window_minutes"))
+
+        // Import into another prefs preserves its local homeWifiSsid
+        val targetPrefs = FakeSharedPreferences()
+        val target = LauncherPreferences(targetPrefs)
+        target.setHomeWifiSsid("Target-Local-WiFi")
+        val restoreResult = target.importBackupJson(exportedJson)
+        assertTrue(restoreResult.success)
+        assertEquals("Target-Local-WiFi", target.homeWifiSsid.value)
+        assertTrue(target.glanceCalendarEnabled.value)
+        assertEquals(120, target.transitionWindowMinutes.value)
+
+        // Reset restores defaults
+        preferences.resetAllSettings()
+        assertTrue(preferences.glanceEnvTriggersEnabled.value)
+        assertFalse(preferences.glanceCalendarEnabled.value)
+        assertEquals(30, preferences.transitionWindowMinutes.value)
+        assertEquals(120, preferences.calendarLookaheadMinutes.value)
+        assertEquals(30, preferences.countdownThresholdMinutes.value)
+        assertEquals(45, preferences.overuseThresholdMinutes.value)
+        assertEquals("", preferences.homeWifiSsid.value)
+    }
 }

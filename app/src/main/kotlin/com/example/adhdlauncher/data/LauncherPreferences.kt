@@ -344,6 +344,56 @@ class LauncherPreferences(private val prefs: SharedPreferences) {
     )
     val showProactiveGlance: StateFlow<Boolean> = _showProactiveGlance.asStateFlow()
 
+    private val _glanceEnvTriggersEnabled = MutableStateFlow(
+        prefs.getBoolean(KEY_GLANCE_ENV_TRIGGERS_ENABLED, true)
+    )
+    val glanceEnvTriggersEnabled: StateFlow<Boolean> = _glanceEnvTriggersEnabled.asStateFlow()
+
+    private val _glanceCalendarEnabled = MutableStateFlow(
+        prefs.getBoolean(KEY_GLANCE_CALENDAR_ENABLED, false)
+    )
+    val glanceCalendarEnabled: StateFlow<Boolean> = _glanceCalendarEnabled.asStateFlow()
+
+    private val _glanceCountdownEnabled = MutableStateFlow(
+        prefs.getBoolean(KEY_GLANCE_COUNTDOWN_ENABLED, true)
+    )
+    val glanceCountdownEnabled: StateFlow<Boolean> = _glanceCountdownEnabled.asStateFlow()
+
+    private val _glanceOveruseEnabled = MutableStateFlow(
+        prefs.getBoolean(KEY_GLANCE_OVERUSE_ENABLED, true)
+    )
+    val glanceOveruseEnabled: StateFlow<Boolean> = _glanceOveruseEnabled.asStateFlow()
+
+    private val _glanceTransitionEnabled = MutableStateFlow(
+        prefs.getBoolean(KEY_GLANCE_TRANSITION_ENABLED, true)
+    )
+    val glanceTransitionEnabled: StateFlow<Boolean> = _glanceTransitionEnabled.asStateFlow()
+
+    private val _transitionWindowMinutes = MutableStateFlow(
+        prefs.getInt(KEY_TRANSITION_WINDOW_MINUTES, 30).coerceIn(5, 120)
+    )
+    val transitionWindowMinutes: StateFlow<Int> = _transitionWindowMinutes.asStateFlow()
+
+    private val _calendarLookaheadMinutes = MutableStateFlow(
+        prefs.getInt(KEY_CALENDAR_LOOKAHEAD_MINUTES, 120).coerceIn(15, 480)
+    )
+    val calendarLookaheadMinutes: StateFlow<Int> = _calendarLookaheadMinutes.asStateFlow()
+
+    private val _countdownThresholdMinutes = MutableStateFlow(
+        prefs.getInt(KEY_COUNTDOWN_THRESHOLD_MINUTES, 30).coerceIn(5, 120)
+    )
+    val countdownThresholdMinutes: StateFlow<Int> = _countdownThresholdMinutes.asStateFlow()
+
+    private val _overuseThresholdMinutes = MutableStateFlow(
+        prefs.getInt(KEY_OVERUSE_THRESHOLD_MINUTES, 45).coerceIn(10, 240)
+    )
+    val overuseThresholdMinutes: StateFlow<Int> = _overuseThresholdMinutes.asStateFlow()
+
+    private val _homeWifiSsid = MutableStateFlow(
+        prefs.getString(KEY_HOME_WIFI_SSID, "") ?: ""
+    )
+    val homeWifiSsid: StateFlow<String> = _homeWifiSsid.asStateFlow()
+
     private val _homeWidgetWidthPercent = MutableStateFlow(
         prefs.getInt(KEY_HOME_WIDGET_WIDTH_PERCENT, 100).coerceIn(40, 100)
     )
@@ -569,6 +619,61 @@ class LauncherPreferences(private val prefs: SharedPreferences) {
     fun setShowProactiveGlance(show: Boolean) {
         prefs.edit().putBoolean(KEY_SHOW_PROACTIVE_GLANCE, show).apply()
         _showProactiveGlance.value = show
+    }
+
+    fun setGlanceEnvTriggersEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_GLANCE_ENV_TRIGGERS_ENABLED, enabled).apply()
+        _glanceEnvTriggersEnabled.value = enabled
+    }
+
+    fun setGlanceCalendarEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_GLANCE_CALENDAR_ENABLED, enabled).apply()
+        _glanceCalendarEnabled.value = enabled
+    }
+
+    fun setGlanceCountdownEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_GLANCE_COUNTDOWN_ENABLED, enabled).apply()
+        _glanceCountdownEnabled.value = enabled
+    }
+
+    fun setGlanceOveruseEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_GLANCE_OVERUSE_ENABLED, enabled).apply()
+        _glanceOveruseEnabled.value = enabled
+    }
+
+    fun setGlanceTransitionEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_GLANCE_TRANSITION_ENABLED, enabled).apply()
+        _glanceTransitionEnabled.value = enabled
+    }
+
+    fun setTransitionWindowMinutes(minutes: Int) {
+        val clamped = minutes.coerceIn(5, 120)
+        prefs.edit().putInt(KEY_TRANSITION_WINDOW_MINUTES, clamped).apply()
+        _transitionWindowMinutes.value = clamped
+    }
+
+    fun setCalendarLookaheadMinutes(minutes: Int) {
+        val clamped = minutes.coerceIn(15, 480)
+        prefs.edit().putInt(KEY_CALENDAR_LOOKAHEAD_MINUTES, clamped).apply()
+        _calendarLookaheadMinutes.value = clamped
+    }
+
+    fun setCountdownThresholdMinutes(minutes: Int) {
+        val clamped = minutes.coerceIn(5, 120)
+        prefs.edit().putInt(KEY_COUNTDOWN_THRESHOLD_MINUTES, clamped).apply()
+        _countdownThresholdMinutes.value = clamped
+    }
+
+    fun setOveruseThresholdMinutes(minutes: Int) {
+        val clamped = minutes.coerceIn(10, 240)
+        prefs.edit().putInt(KEY_OVERUSE_THRESHOLD_MINUTES, clamped).apply()
+        _overuseThresholdMinutes.value = clamped
+    }
+
+    fun setHomeWifiSsid(ssid: String) {
+        val trimmed = ssid.trim()
+        prefs.edit().putString(KEY_HOME_WIFI_SSID, trimmed).apply()
+        _homeWifiSsid.value = trimmed
     }
 
     fun setHomeWidgetWidthPercent(percent: Int) {
@@ -916,6 +1021,16 @@ class LauncherPreferences(private val prefs: SharedPreferences) {
         _pinnedHoneycombPackages.value = emptyList()
         _showAnchorMemo.value = true
         _showProactiveGlance.value = true
+        _glanceEnvTriggersEnabled.value = true
+        _glanceCalendarEnabled.value = false
+        _glanceCountdownEnabled.value = true
+        _glanceOveruseEnabled.value = true
+        _glanceTransitionEnabled.value = true
+        _transitionWindowMinutes.value = 30
+        _calendarLookaheadMinutes.value = 120
+        _countdownThresholdMinutes.value = 30
+        _overuseThresholdMinutes.value = 45
+        _homeWifiSsid.value = ""
         _homeWidgetWidthPercent.value = 100
         _homeWidgetVerticalPosition.value = WidgetVerticalPosition.TOP
         _homeWidgetHorizontalAlignment.value = WidgetHorizontalAlignment.CENTER
@@ -1026,6 +1141,16 @@ class LauncherPreferences(private val prefs: SharedPreferences) {
         _pinnedHoneycombPackages.value = loadPinnedHoneycombPackages()
         _showAnchorMemo.value = prefs.getBoolean(KEY_SHOW_ANCHOR_MEMO, true)
         _showProactiveGlance.value = prefs.getBoolean(KEY_SHOW_PROACTIVE_GLANCE, true)
+        _glanceEnvTriggersEnabled.value = prefs.getBoolean(KEY_GLANCE_ENV_TRIGGERS_ENABLED, true)
+        _glanceCalendarEnabled.value = prefs.getBoolean(KEY_GLANCE_CALENDAR_ENABLED, false)
+        _glanceCountdownEnabled.value = prefs.getBoolean(KEY_GLANCE_COUNTDOWN_ENABLED, true)
+        _glanceOveruseEnabled.value = prefs.getBoolean(KEY_GLANCE_OVERUSE_ENABLED, true)
+        _glanceTransitionEnabled.value = prefs.getBoolean(KEY_GLANCE_TRANSITION_ENABLED, true)
+        _transitionWindowMinutes.value = prefs.getInt(KEY_TRANSITION_WINDOW_MINUTES, 30).coerceIn(5, 120)
+        _calendarLookaheadMinutes.value = prefs.getInt(KEY_CALENDAR_LOOKAHEAD_MINUTES, 120).coerceIn(15, 480)
+        _countdownThresholdMinutes.value = prefs.getInt(KEY_COUNTDOWN_THRESHOLD_MINUTES, 30).coerceIn(5, 120)
+        _overuseThresholdMinutes.value = prefs.getInt(KEY_OVERUSE_THRESHOLD_MINUTES, 45).coerceIn(10, 240)
+        _homeWifiSsid.value = prefs.getString(KEY_HOME_WIFI_SSID, "") ?: ""
         _homeWidgetWidthPercent.value = prefs.getInt(KEY_HOME_WIDGET_WIDTH_PERCENT, 100).coerceIn(40, 100)
         _homeWidgetVerticalPosition.value = runCatching {
             WidgetVerticalPosition.valueOf(
@@ -1170,6 +1295,7 @@ class LauncherPreferences(private val prefs: SharedPreferences) {
         val lastCheckBackup = getLastUpdateCheckTime()
         val apiKeyBackup = prefs.getString(KEY_AI_API_KEY, "") ?: ""
         val widgetIdBackup = prefs.getInt(KEY_HOME_WIDGET_ID, -1)
+        val homeWifiSsidBackup = prefs.getString(KEY_HOME_WIFI_SSID, "") ?: ""
 
         val editor = prefs.edit()
         editor.clear()
@@ -1181,6 +1307,9 @@ class LauncherPreferences(private val prefs: SharedPreferences) {
         }
         if (widgetIdBackup != -1) {
             editor.putInt(KEY_HOME_WIDGET_ID, widgetIdBackup)
+        }
+        if (homeWifiSsidBackup.isNotEmpty()) {
+            editor.putString(KEY_HOME_WIFI_SSID, homeWifiSsidBackup)
         }
         val prefsRestored = writePreferenceEntries(editor, entries)
         editor.apply()
@@ -1324,6 +1453,16 @@ class LauncherPreferences(private val prefs: SharedPreferences) {
         private const val KEY_PINNED_HONEYCOMB_PACKAGES = "key_pinned_honeycomb_packages"
         private const val KEY_SHOW_ANCHOR_MEMO = "key_show_anchor_memo"
         private const val KEY_SHOW_PROACTIVE_GLANCE = "key_show_proactive_glance"
+        private const val KEY_GLANCE_ENV_TRIGGERS_ENABLED = "key_glance_env_triggers_enabled"
+        private const val KEY_GLANCE_CALENDAR_ENABLED = "key_glance_calendar_enabled"
+        private const val KEY_GLANCE_COUNTDOWN_ENABLED = "key_glance_countdown_enabled"
+        private const val KEY_GLANCE_OVERUSE_ENABLED = "key_glance_overuse_enabled"
+        private const val KEY_GLANCE_TRANSITION_ENABLED = "key_glance_transition_enabled"
+        private const val KEY_TRANSITION_WINDOW_MINUTES = "key_transition_window_minutes"
+        private const val KEY_CALENDAR_LOOKAHEAD_MINUTES = "key_calendar_lookahead_minutes"
+        private const val KEY_COUNTDOWN_THRESHOLD_MINUTES = "key_countdown_threshold_minutes"
+        private const val KEY_OVERUSE_THRESHOLD_MINUTES = "key_overuse_threshold_minutes"
+        private const val KEY_HOME_WIFI_SSID = "key_home_wifi_ssid"
         private const val KEY_HOME_WIDGET_WIDTH_PERCENT = "key_home_widget_width_percent"
         private const val KEY_HOME_WIDGET_VERTICAL_POS = "key_home_widget_vertical_pos"
         private const val KEY_HOME_WIDGET_HORIZONTAL_ALIGN = "key_home_widget_horizontal_align"
@@ -1336,7 +1475,8 @@ class LauncherPreferences(private val prefs: SharedPreferences) {
         private val BACKUP_EXCLUDED_KEYS = setOf(
             KEY_LAST_UPDATE_CHECK_TIME,
             KEY_AI_API_KEY,
-            KEY_HOME_WIDGET_ID
+            KEY_HOME_WIDGET_ID,
+            KEY_HOME_WIFI_SSID
         )
     }
 }

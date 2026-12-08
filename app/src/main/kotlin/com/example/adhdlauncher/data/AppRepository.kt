@@ -11,15 +11,20 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.util.Calendar
+import java.util.Locale
 
 class AppRepository(
     private val context: Context?,
-    private val usagePrefs: SharedPreferences
+    private val usagePrefs: SharedPreferences,
+    private val nowProvider: () -> Long = { System.currentTimeMillis() }
 ) {
     constructor(context: Context) : this(
         context,
         context.getSharedPreferences("adhd_app_usage", Context.MODE_PRIVATE)
     )
+
+    @Volatile
+    var transitionWindowMinutes: Int = 30
 
     private val packageManager: PackageManager? = context?.packageManager
     private var cachedApps: List<AppInfo>? = null
@@ -30,6 +35,10 @@ class AppRepository(
         .thenByDescending { it.systemUsageScore }
         .thenBy { it.label.lowercase() }
 
+    private fun nowCalendar(): Calendar = Calendar.getInstance().apply {
+        timeInMillis = nowProvider()
+    }
+
     /**
      * 現在時刻のコンテキストバケットキー（時間帯 0..5 × 平日/休日）
      * ADHDユーザーの生活リズム（朝・昼・夕方・夜 × 平日・週末）に合わせて文脈スコアを記録・抽出する
@@ -39,12 +48,28 @@ class AppRepository(
         return "ctx_${dayType}_h${(hourBucket + 6) % 6}"
     }
 
+    private fun getMonthBucketKey(monthZeroBased: Int): String {
+        val m = ((monthZeroBased % 12) + 12) % 12 + 1
+        return "ctx_m%02d".format(Locale.US, m)
+    }
+
     private fun getCurrentContextBucketKey(): String {
-        val cal = Calendar.getInstance()
+        val cal = nowCalendar()
         val hourBucket = cal.get(Calendar.HOUR_OF_DAY) / 4 // 0..5 (4時間単位)
         val dayOfWeek = cal.get(Calendar.DAY_OF_WEEK)
         val isWeekend = (dayOfWeek == Calendar.SATURDAY || dayOfWeek == Calendar.SUNDAY)
         return getContextBucketKey(hourBucket, isWeekend)
+    }
+
+    fun getContextBucketSignature(): String {
+        val cal = nowCalendar()
+        val dom = cal.get(Calendar.DAY_OF_MONTH)
+        val periodTag = when {
+            dom <= 5 -> "bom"
+            dom >= 25 -> "eom"
+            else -> "mid"
+        }
+        return "${getCurrentContextBucketKey()}_m${cal.get(Calendar.MONTH)}_$periodTag"
     }
 
     /**
@@ -52,7 +77,7 @@ class AppRepository(
      * 現在バケット(×3) ＋ 前後バケット(×1) の平滑化コンテキストスコアを算出する
      */
     private fun computeSmoothedContextScore(packageName: String): Int {
-        val cal = Calendar.getInstance()
+        val cal = nowCalendar()
         val hourBucket = cal.get(Calendar.HOUR_OF_DAY) / 4
         val dayOfWeek = cal.get(Calendar.DAY_OF_WEEK)
         val isWeekend = (dayOfWeek == Calendar.SATURDAY || dayOfWeek == Calendar.SUNDAY)
@@ -67,19 +92,44 @@ class AppRepository(
         return cur * 3 + prev + next
     }
 
+    /**
+     * 月別（当月×2＋前後月×1）および月初（1〜5日）・月末（25日以降）のカレンダー文脈スコアを算出する
+     */
+    fun computeCalendarScore(packageName: String): Int {
+        val cal = nowCalendar()
+        val month0 = cal.get(Calendar.MONTH)
+        val curM = usagePrefs.getInt("${getMonthBucketKey(month0)}_$packageName", 0)
+        val prevM = usagePrefs.getInt("${getMonthBucketKey(month0 - 1)}_$packageName", 0)
+        val nextM = usagePrefs.getInt("${getMonthBucketKey(month0 + 1)}_$packageName", 0)
+        val monthSmoothed = curM * 2 + prevM + nextM
+
+        val dom = cal.get(Calendar.DAY_OF_MONTH)
+        val bomBonus = if (dom <= 5) usagePrefs.getInt("ctx_bom_$packageName", 0) * 3 else 0
+        val eomBonus = if (dom >= 25) usagePrefs.getInt("ctx_eom_$packageName", 0) * 3 else 0
+        return monthSmoothed + bomBonus + eomBonus
+    }
+
     private fun querySystemUsageScores(): Map<String, Long> {
         return try {
             val usm = context?.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager
                 ?: return emptyMap()
-            val now = System.currentTimeMillis()
-            val stats = usm.queryUsageStats(
-                UsageStatsManager.INTERVAL_MONTHLY,
+            val now = nowProvider()
+            val aggregated = usm.queryAndAggregateUsageStats(
                 now - 30L * 24 * 60 * 60 * 1000L,
                 now
-            )
-            stats?.associate { it.packageName to (it.totalTimeInForeground + (it.lastTimeUsed / 100_000L)) }
-                ?: emptyMap()
-        } catch (e: Exception) {
+            ) ?: return emptyMap()
+            val dayMs = 24L * 60 * 60 * 1000L
+            aggregated.mapValues { (_, stats) ->
+                val daysSinceUse = ((now - stats.lastTimeUsed).coerceAtLeast(0L) / dayMs).toInt()
+                val recencyWeight = when {
+                    daysSinceUse <= 1 -> 4L
+                    daysSinceUse <= 7 -> 2L
+                    else -> 1L
+                }
+                val minutes = stats.totalTimeInForeground / 60_000L
+                minutes * recencyWeight + recencyWeight
+            }
+        } catch (_: Exception) {
             emptyMap()
         }
     }
@@ -149,57 +199,147 @@ class AppRepository(
     }
 
     /**
+     * Local Learning v2 ランキング：
+     * 時間帯・曜日平滑化スコア(×3) ＋ 月別/月初/月末スコア(×2) ＋ 累計起動回数 ＋ 直近ブースト で順位付けし、
+     * UsageStats の直近減衰スコアをタイブレーカーに使用する
+     */
+    fun rankAppsV2(
+        apps: List<AppInfo>,
+        excludePackages: Set<String> = emptySet()
+    ): List<AppInfo> {
+        val now = nowProvider()
+        return apps
+            .asSequence()
+            .filter { !it.isHidden && it.packageName !in excludePackages }
+            .map { app ->
+                val freshCtx = computeSmoothedContextScore(app.packageName)
+                val updated = if (freshCtx != app.contextScore) app.copy(contextScore = freshCtx) else app
+                val calScore = computeCalendarScore(updated.packageName)
+                val hoursSinceLaunch = if (updated.lastLaunchTime in 1L..now) {
+                    (now - updated.lastLaunchTime) / 3_600_000L
+                } else {
+                    Long.MAX_VALUE
+                }
+                val recencyBonus = when {
+                    hoursSinceLaunch <= 2L -> 3
+                    hoursSinceLaunch <= 24L -> 1
+                    else -> 0
+                }
+                val totalScore = updated.contextScore * 3 + calScore * 2 + updated.launchCount + recencyBonus
+                Triple(updated, totalScore, calScore)
+            }
+            .sortedWith(
+                compareByDescending<Triple<AppInfo, Int, Int>> { it.second }
+                    .thenByDescending { it.first.contextScore }
+                    .thenByDescending { it.third }
+                    .thenByDescending { it.first.lastLaunchTime }
+                    .thenByDescending { it.first.systemUsageScore }
+                    .thenBy { it.first.label.lowercase() }
+            )
+            .map { it.first }
+            .toList()
+    }
+
+    /**
+     * 直前に起動したアプリから設定時間ウィンドウ内に連続起動されやすいアプリを1件返す（最低2回以上の遷移実績が必要）
+     */
+    fun getTransitionSuggestion(
+        apps: List<AppInfo>,
+        excludePackages: Set<String> = emptySet()
+    ): AppInfo? {
+        val lastPkg = usagePrefs.getString(KEY_LAST_PKG, null) ?: return null
+        val lastTime = usagePrefs.getLong(KEY_LAST_PKG_TIME, 0L)
+        val now = nowProvider()
+        val windowMs = transitionWindowMinutes.coerceIn(1, 240) * 60_000L
+        if (lastTime <= 0L || now < lastTime || (now - lastTime) > windowMs) return null
+
+        val prefix = "trn_${lastPkg}__"
+        return apps
+            .asSequence()
+            .filter { !it.isHidden && it.packageName != lastPkg && it.packageName !in excludePackages }
+            .mapNotNull { app ->
+                val count = usagePrefs.getInt("$prefix${app.packageName}", 0)
+                if (count >= 2) app to count else null
+            }
+            .sortedWith(
+                compareByDescending<Pair<AppInfo, Int>> { it.second }
+                    .thenByDescending { computeSmoothedContextScore(it.first.packageName) }
+                    .thenByDescending { it.first.launchCount }
+                    .thenBy { it.first.label.lowercase() }
+            )
+            .firstOrNull()
+            ?.first
+    }
+
+    /**
      * 画面タップ時のハニカム扇形ショートカット用：
      * ユーザーが固定したアプリ（最大4個・カメラ等）を先頭スロット（内側アーク）に確定配置し、
-     * 残りの枠を現在の曜日・時間帯の平滑化コンテキストスコア上位アプリで補完する
+     * 残りの枠を Local Learning v2 上位アプリで補完する
      */
     fun getContextualTopApps(
         apps: List<AppInfo>,
         count: Int,
         pinnedPackages: List<String> = emptyList()
     ): List<AppInfo> {
-        val visibleApps = apps
-            .filter { !it.isHidden }
-            .map { app ->
-                val freshCtx = computeSmoothedContextScore(app.packageName)
-                if (freshCtx != app.contextScore) app.copy(contextScore = freshCtx) else app
-            }
+        val visibleApps = apps.filter { !it.isHidden }
 
         val pinnedApps = pinnedPackages
             .mapNotNull { pkg -> visibleApps.firstOrNull { it.packageName == pkg } }
             .distinctBy { it.packageName }
+            .map { app ->
+                val freshCtx = computeSmoothedContextScore(app.packageName)
+                if (freshCtx != app.contextScore) app.copy(contextScore = freshCtx) else app
+            }
             .take(4)
         val pinnedSet = pinnedApps.map { it.packageName }.toSet()
 
-        val dynamicApps = visibleApps
-            .filterNot { it.packageName in pinnedSet }
-            .sortedWith(
-                compareByDescending<AppInfo> { it.contextScore * 2 + it.launchCount }
-                    .thenByDescending { it.contextScore }
-                    .thenByDescending { it.lastLaunchTime }
-                    .thenByDescending { it.systemUsageScore }
-                    .thenBy { it.label.lowercase() }
-            )
+        val dynamicApps = rankAppsV2(visibleApps, pinnedSet)
 
         return (pinnedApps + dynamicApps).take(count.coerceIn(1, 12))
     }
 
     fun launchApp(app: AppInfo): List<AppInfo> {
         val newCount = app.launchCount + 1
-        val now = System.currentTimeMillis()
+        val now = nowProvider()
+        val cal = nowCalendar()
         val bucketKey = getCurrentContextBucketKey()
         val newCtxScore = usagePrefs.getInt("${bucketKey}_${app.packageName}", 0) + 1
+        val monthKey = getMonthBucketKey(cal.get(Calendar.MONTH))
+        val newMonthScore = usagePrefs.getInt("${monthKey}_${app.packageName}", 0) + 1
+        val dom = cal.get(Calendar.DAY_OF_MONTH)
 
-        usagePrefs.edit()
+        val prevPkg = usagePrefs.getString(KEY_LAST_PKG, null)
+        val prevTime = usagePrefs.getLong(KEY_LAST_PKG_TIME, 0L)
+        val windowMs = transitionWindowMinutes.coerceIn(1, 240) * 60_000L
+
+        val editor = usagePrefs.edit()
             .putInt("count_${app.packageName}", newCount)
             .putInt(app.packageName, newCount)
             .putLong("time_${app.packageName}", now)
             .putInt("${bucketKey}_${app.packageName}", newCtxScore)
-            .apply()
+            .putInt("${monthKey}_${app.packageName}", newMonthScore)
+            .putString(KEY_LAST_PKG, app.packageName)
+            .putLong(KEY_LAST_PKG_TIME, now)
 
+        if (dom <= 5) {
+            val newBom = usagePrefs.getInt("ctx_bom_${app.packageName}", 0) + 1
+            editor.putInt("ctx_bom_${app.packageName}", newBom)
+        } else if (dom >= 25) {
+            val newEom = usagePrefs.getInt("ctx_eom_${app.packageName}", 0) + 1
+            editor.putInt("ctx_eom_${app.packageName}", newEom)
+        }
+
+        if (!prevPkg.isNullOrBlank() && prevPkg != app.packageName && prevTime in 1L..now && (now - prevTime) <= windowMs) {
+            val trnKey = "trn_${prevPkg}__${app.packageName}"
+            editor.putInt(trnKey, usagePrefs.getInt(trnKey, 0) + 1)
+        }
+
+        editor.apply()
+
+        val smoothedCtx = computeSmoothedContextScore(app.packageName)
         val updatedList = cachedApps?.map {
             if (it.packageName == app.packageName && it.activityName == app.activityName) {
-                it.copy(launchCount = newCount, lastLaunchTime = now, contextScore = newCtxScore)
+                it.copy(launchCount = newCount, lastLaunchTime = now, contextScore = smoothedCtx)
             } else {
                 it
             }
@@ -207,13 +347,14 @@ class AppRepository(
 
         cachedApps = updatedList
 
+        val ctx = context ?: return updatedList
         val intent = Intent(Intent.ACTION_MAIN).apply {
             component = ComponentName(app.packageName, app.activityName)
             addCategory(Intent.CATEGORY_LAUNCHER)
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
         }
         try {
-            context?.startActivity(intent)
+            ctx.startActivity(intent)
         } catch (_: Exception) {
             // アンインストール直後等で起動できない場合はキャッシュから除外してクラッシュを防ぐ
             val filtered = updatedList.filterNot { it.packageName == app.packageName && it.activityName == app.activityName }
@@ -333,7 +474,7 @@ class AppRepository(
                         restoredCount++
                     }
                 }
-                key.startsWith("count_") || key.startsWith("ctx_") || isPackageLaunchCountKey(key) -> {
+                key.startsWith("count_") || key.startsWith("ctx_") || key.startsWith("trn_") || isPackageLaunchCountKey(key) -> {
                     if (value is Number) {
                         editor.putInt(key, value.toInt())
                         restoredCount++
@@ -354,6 +495,7 @@ class AppRepository(
             key.startsWith("cat_") ||
             key.startsWith("hidden_") ||
             key.startsWith("ctx_") ||
+            key.startsWith("trn_") ||
             isPackageLaunchCountKey(key)
     }
 
@@ -361,5 +503,10 @@ class AppRepository(
         return key.contains('.') &&
             !key.startsWith("key_") &&
             !key.startsWith("cat_label_")
+    }
+
+    companion object {
+        private const val KEY_LAST_PKG = "last_pkg"
+        private const val KEY_LAST_PKG_TIME = "last_pkg_time"
     }
 }
