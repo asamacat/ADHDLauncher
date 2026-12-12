@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -40,6 +41,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
@@ -51,12 +53,26 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.adhdlauncher.data.AppCategory
 import com.example.adhdlauncher.data.AppInfo
+import com.example.adhdlauncher.data.DrawerDefaultTab
 import com.example.adhdlauncher.data.DrawerSortOrder
 import com.example.adhdlauncher.data.Handedness
 import com.example.adhdlauncher.data.JapaneseSearchMatcher
 import com.example.adhdlauncher.data.LauncherPreferences
+import com.example.adhdlauncher.data.SettingsButtonAction
 import com.example.adhdlauncher.ui.util.HexagonShape
 import kotlinx.coroutines.delay
+
+private sealed interface DrawerTab {
+    data object RecentFrequent : DrawerTab
+    data object Favorites : DrawerTab
+    data class Category(val category: AppCategory) : DrawerTab
+}
+
+private fun DrawerDefaultTab.toDrawerTab(): DrawerTab = when (this) {
+    DrawerDefaultTab.RECENT_FREQUENT -> DrawerTab.RecentFrequent
+    DrawerDefaultTab.FAVORITES -> DrawerTab.Favorites
+    DrawerDefaultTab.ALL -> DrawerTab.Category(AppCategory.ALL)
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -86,14 +102,30 @@ fun DrawerScreen(
     val hiddenCategories by preferences.hiddenCategories.collectAsState()
     val categoryOrder by preferences.categoryOrder.collectAsState()
     val pinnedHoneycombPackages by preferences.pinnedHoneycombPackages.collectAsState()
+    val favoritePackages by preferences.favoritePackages.collectAsState()
+    val drawerDefaultTab by preferences.drawerDefaultTab.collectAsState()
+    val settingsButtonAction by preferences.settingsButtonAction.collectAsState()
+    val swipeThresholdDp by preferences.swipeThresholdDp.collectAsState()
 
     val visibleCategories = remember(categoryOrder, hiddenCategories) {
         categoryOrder.filter { it == AppCategory.ALL || it !in hiddenCategories }
     }
+    val visibleTabs = remember(visibleCategories) {
+        buildList<DrawerTab> {
+            add(DrawerTab.RecentFrequent)
+            add(DrawerTab.Favorites)
+            visibleCategories.forEach { add(DrawerTab.Category(it)) }
+        }
+    }
 
     var searchQuery by remember { mutableStateOf("") }
-    var selectedCategory by remember { mutableStateOf(AppCategory.ALL) }
+    var selectedTab by remember(drawerDefaultTab) { mutableStateOf(drawerDefaultTab.toDrawerTab()) }
     var longPressedApp by remember { mutableStateOf<AppInfo?>(null) }
+
+    val density = LocalDensity.current
+    val closeThresholdPx = remember(swipeThresholdDp, density) {
+        with(density) { (swipeThresholdDp.dp * 1.5f).toPx() }
+    }
 
     val focusManager = LocalFocusManager.current
     val focusRequester = remember { FocusRequester() }
@@ -109,19 +141,19 @@ fun DrawerScreen(
         }
     }
 
-    // 選択中カテゴリが非表示化された場合は「すべて」へ戻す
-    LaunchedEffect(visibleCategories) {
-        if (selectedCategory !in visibleCategories) {
-            selectedCategory = AppCategory.ALL
+    // 選択中カテゴリが非表示化された場合は初期タブへ戻す
+    LaunchedEffect(visibleTabs) {
+        if (selectedTab !in visibleTabs) {
+            selectedTab = drawerDefaultTab.toDrawerTab()
         }
     }
-    LaunchedEffect(selectedCategory, searchQuery) {
+    LaunchedEffect(selectedTab, searchQuery) {
         gridState.scrollToItem(0)
     }
 
     // 下スワイプでドロワーを閉じる NestedScrollConnection
     // reverseLayout = true の場合も、index 0（最下段）が表示されており、かつそれ以上スクロールできない状態で下へ引っ張ると available.y > 0f が渡される
-    val nestedScrollConnection = remember(gridState, gestureSwipeDownCloseDrawer) {
+    val nestedScrollConnection = remember(gridState, gestureSwipeDownCloseDrawer, closeThresholdPx) {
         object : NestedScrollConnection {
             private var downwardDragAccumulated = 0f
 
@@ -139,7 +171,7 @@ fun DrawerScreen(
             ): Offset {
                 if (gestureSwipeDownCloseDrawer && source == NestedScrollSource.UserInput && available.y > 0f) {
                     downwardDragAccumulated += available.y
-                    if (downwardDragAccumulated > 52f) {
+                    if (downwardDragAccumulated > closeThresholdPx) {
                         downwardDragAccumulated = 0f
                         keyboardController?.hide()
                         onClose()
@@ -161,34 +193,69 @@ fun DrawerScreen(
     }
 
     // ベースとなるフィルタ＆ソート済みリスト（非表示アプリを除外、日本語ローマ字・かな・漢字検索対応）
-    val sortedApps = remember(apps, searchQuery, selectedCategory, sortOrder, showCategoryBar) {
+    val sortedApps = remember(apps, searchQuery, selectedTab, sortOrder, showCategoryBar, favoritePackages) {
         val visibleApps = apps.filter { !it.isHidden }
 
-        val categoryFiltered = if (selectedCategory == AppCategory.ALL || !showCategoryBar) {
+        val usageRanked = visibleApps.sortedWith(
+            compareByDescending<AppInfo> { it.contextScore * 3 + it.launchCount }
+                .thenByDescending { it.lastLaunchTime }
+                .thenByDescending { it.systemUsageScore }
+                .thenBy { it.label.lowercase() }
+        )
+
+        val tabFiltered = if (searchQuery.isNotBlank()) {
+            // 検索時は「よく使う / お気に入り / すべて」なら全アプリ横断検索、特定カテゴリのみカテゴリ内検索
+            when (val tab = selectedTab) {
+                is DrawerTab.Category -> if (tab.category == AppCategory.ALL || !showCategoryBar) {
+                    visibleApps
+                } else {
+                    visibleApps.filter { it.category == tab.category }
+                }
+                else -> visibleApps
+            }
+        } else if (!showCategoryBar) {
             visibleApps
         } else {
-            visibleApps.filter { it.category == selectedCategory }
+            when (val tab = selectedTab) {
+                DrawerTab.RecentFrequent -> usageRanked.take(20)
+                DrawerTab.Favorites -> {
+                    val favSet = favoritePackages.toSet()
+                    val byPkg = visibleApps.associateBy { it.packageName }
+                    favoritePackages.mapNotNull { byPkg[it] } +
+                        visibleApps.filter { it.packageName in favSet && it.packageName !in favoritePackages }
+                }
+                is DrawerTab.Category -> if (tab.category == AppCategory.ALL) {
+                    visibleApps
+                } else {
+                    visibleApps.filter { it.category == tab.category }
+                }
+            }
         }
 
         val searchFiltered = if (searchQuery.isBlank()) {
-            categoryFiltered
+            tabFiltered
         } else {
-            categoryFiltered.filter { app ->
+            tabFiltered.filter { app ->
                 JapaneseSearchMatcher.matches(app, searchQuery)
             }
         }
 
-        when (sortOrder) {
-            DrawerSortOrder.USAGE_FREQUENCY -> {
-                searchFiltered.sortedWith(
-                    compareByDescending<AppInfo> { it.launchCount }
-                        .thenByDescending { it.lastLaunchTime }
-                        .thenByDescending { it.systemUsageScore }
-                        .thenBy { it.label.lowercase() }
-                )
-            }
-            DrawerSortOrder.ALPHABETICAL -> {
-                searchFiltered.sortedBy { it.label.lowercase() }
+        // お気に入りタブ（未検索時）は登録順を維持し、それ以外は設定ソート順を適用
+        if (selectedTab == DrawerTab.Favorites && searchQuery.isBlank() && showCategoryBar) {
+            searchFiltered
+        } else {
+            when (sortOrder) {
+                DrawerSortOrder.USAGE_FREQUENCY -> {
+                    searchFiltered.sortedWith(
+                        compareByDescending<AppInfo> { it.contextScore * 3 + it.launchCount }
+                            .thenByDescending { it.lastLaunchTime }
+                            .thenByDescending { it.systemUsageScore }
+                            .thenBy { it.label.lowercase() }
+                    )
+                }
+                DrawerSortOrder.ALPHABETICAL -> {
+                    searchFiltered.sortedBy { it.label.lowercase() }
+                }
             }
         }
     }
@@ -196,11 +263,10 @@ fun DrawerScreen(
     // 下段優先配置（reverseLayout）有効判定
     val useBottomStack = stackFromBottom
 
-    // 行単位（columns個ずつ）で利き手方向に並べ、reverseLayout = true で最下段から上へ自然に積む
+    // 行単位（columns個ずつ）で利き手方向に並べる（上下配置に関わらず右利きは常に右端基準・左利きは左端基準）
     val arrangedSlots: List<AppInfo?> = remember(
         sortedApps,
         columns,
-        useBottomStack,
         handedness
     ) {
         if (sortedApps.isEmpty()) return@remember emptyList()
@@ -211,7 +277,7 @@ fun DrawerScreen(
             } else {
                 chunk
             }
-            if (useBottomStack && handedness == Handedness.RIGHT) {
+            if (handedness == Handedness.RIGHT) {
                 padded.reversed()
             } else {
                 padded
@@ -245,9 +311,14 @@ fun DrawerScreen(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "一致するアプリがありません",
+                            text = if (selectedTab == DrawerTab.Favorites && searchQuery.isBlank()) {
+                                "お気に入りアプリがありません\nアプリを長押しして「お気に入りに追加」できます"
+                            } else {
+                                "一致するアプリがありません"
+                            },
                             color = Color.White.copy(alpha = 0.5f),
-                            fontSize = 14.sp
+                            fontSize = 14.sp,
+                            textAlign = TextAlign.Center
                         )
                     }
                 } else {
@@ -290,20 +361,25 @@ fun DrawerScreen(
                 }
             }
 
-            // 2. 下部親指ゾーン: カテゴリタブ（設定でON/OFF・名称変更・順序変更可能）
+            // 2. 下部親指ゾーン: タブバー（よく使う / お気に入り / すべて / 各カテゴリ・利き手連動で親指側から配置）
             if (showCategoryBar) {
                 LazyRow(
+                    reverseLayout = (handedness == Handedness.RIGHT),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(vertical = 6.dp)
                 ) {
-                    items(visibleCategories) { category ->
-                        val isSelected = category == selectedCategory
-                        val label = categoryCustomNames[category] ?: category.displayName
+                    items(visibleTabs) { tab ->
+                        val isSelected = (tab == selectedTab)
+                        val label = when (tab) {
+                            DrawerTab.RecentFrequent -> "よく使う"
+                            DrawerTab.Favorites -> "お気に入り"
+                            is DrawerTab.Category -> categoryCustomNames[tab.category] ?: tab.category.displayName
+                        }
                         FilterChip(
                             selected = isSelected,
-                            onClick = { selectedCategory = category },
+                            onClick = { selectedTab = tab },
                             label = {
                                 Text(
                                     text = label,
@@ -323,7 +399,47 @@ fun DrawerScreen(
                 }
             }
 
-            // 3. 最下部: 検索バー ＋ 設定アイコン（くどい説明文を排除してシンプル化）
+            // 3. 最下部: 検索バー ＋ 設定アイコン（利き手対称配置・タップ先切替＋長押しで常にランチャー設定）
+            @Composable
+            fun DrawerSettingsShortcutButton() {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.1f))
+                        .combinedClickable(
+                            onClick = {
+                                keyboardController?.hide()
+                                when (settingsButtonAction) {
+                                    SettingsButtonAction.LAUNCHER_SETTINGS -> onOpenSettings()
+                                    SettingsButtonAction.ANDROID_SETTINGS -> {
+                                        runCatching {
+                                            context.startActivity(
+                                                Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            )
+                                        }
+                                    }
+                                }
+                            },
+                            onLongClick = {
+                                keyboardController?.hide()
+                                onOpenSettings()
+                            }
+                        )
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Settings,
+                        contentDescription = if (settingsButtonAction == SettingsButtonAction.ANDROID_SETTINGS) {
+                            "Android設定を開く（長押しでランチャー設定）"
+                        } else {
+                            "設定"
+                        },
+                        tint = Color.White.copy(alpha = 0.85f)
+                    )
+                }
+            }
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -331,6 +447,10 @@ fun DrawerScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                if (handedness == Handedness.LEFT) {
+                    DrawerSettingsShortcutButton()
+                }
+
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
@@ -389,21 +509,8 @@ fun DrawerScreen(
                         .focusRequester(focusRequester)
                 )
 
-                IconButton(
-                    onClick = {
-                        keyboardController?.hide()
-                        onOpenSettings()
-                    },
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.1f))
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Settings,
-                        contentDescription = "設定",
-                        tint = Color.White.copy(alpha = 0.85f)
-                    )
+                if (handedness == Handedness.RIGHT) {
+                    DrawerSettingsShortcutButton()
                 }
             }
         }
@@ -473,6 +580,36 @@ fun DrawerScreen(
                         color = Color.White.copy(alpha = 0.1f),
                         modifier = Modifier.padding(vertical = 6.dp)
                     )
+
+                    val isFavorite = targetApp.packageName in favoritePackages
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .combinedClickable(
+                                onClick = {
+                                    val added = preferences.toggleFavoritePackage(targetApp.packageName)
+                                    val msg = if (added) "お気に入りに追加しました" else "お気に入りから解除しました"
+                                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                    longPressedApp = null
+                                }
+                            )
+                            .padding(vertical = 10.dp, horizontal = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Star,
+                            contentDescription = null,
+                            tint = if (isFavorite) Color(0xFFFFD54F) else Color.White.copy(alpha = 0.7f),
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Text(
+                            text = if (isFavorite) "お気に入りから解除" else "お気に入りに追加",
+                            fontSize = 14.sp,
+                            color = Color.White
+                        )
+                    }
 
                     val isPinnedToHoneycomb = targetApp.packageName in pinnedHoneycombPackages
                     Row(

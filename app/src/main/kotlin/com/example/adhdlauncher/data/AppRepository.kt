@@ -6,10 +6,22 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
-import com.example.adhdlauncher.ui.util.toThemedImageBitmapOrNull
+import android.content.pm.ResolveInfo
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import com.example.adhdlauncher.ui.util.toThemedAndroidBitmapOrNull
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
 import java.util.Calendar
 import java.util.Locale
 
@@ -134,12 +146,61 @@ class AppRepository(
         }
     }
 
-    suspend fun getInstalledApps(
+    private fun iconCacheFile(ctx: Context, style: IconStyle, pkg: String, activityName: String, sourceDir: String?): File {
+        val dir = File(ctx.cacheDir, "icon_cache/${style.name}")
+        if (!dir.exists()) dir.mkdirs()
+        val lastMod = if (!sourceDir.isNullOrBlank()) {
+            runCatching { File(sourceDir).lastModified() }.getOrDefault(0L)
+        } else 0L
+        val safePkg = pkg.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        val actHash = activityName.hashCode().toUInt().toString(16)
+        return File(dir, "${safePkg}_${actHash}_${lastMod}.png")
+    }
+
+    private fun readCachedIcon(file: File): ImageBitmap? {
+        if (!file.exists()) return null
+        return try {
+            BitmapFactory.decodeFile(file.absolutePath)?.asImageBitmap()
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun writeCachedIcon(file: File, bitmap: Bitmap) {
+        try {
+            FileOutputStream(file).use { out ->
+                bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+            }
+        } catch (_: Exception) {
+            // キャッシュ書き込み失敗時はメモリ上のアイコンのみ利用して続行
+        }
+    }
+
+    private fun mergeIconsIntoCache(iconMap: Map<String, ImageBitmap>): List<AppInfo> {
+        val current = cachedApps ?: return emptyList()
+        val updated = current.map { app ->
+            val key = "${app.packageName}:${app.activityName}"
+            val bmp = iconMap[key]
+            if (bmp != null) app.copy(iconBitmap = bmp) else app
+        }
+        cachedApps = updated
+        return updated
+    }
+
+    /**
+     * 2段階＋並列ロード＋ディスクキャッシュによる高速アプリ一覧取得：
+     * Phase 1: メタ情報＋キャッシュ済みアイコンを即座に返却してUI待機時間を最小化
+     * Phase 2: 未キャッシュのアイコンをよく使う上位アプリから4並列で生成＆cacheDirへ保存し段階反映
+     */
+    suspend fun loadInstalledApps(
         forceRefresh: Boolean = false,
-        iconStyle: IconStyle = IconStyle.MONOCHROME
-    ): List<AppInfo> = withContext(Dispatchers.Default) {
+        iconStyle: IconStyle = IconStyle.MONOCHROME,
+        onUpdate: (List<AppInfo>) -> Unit
+    ): List<AppInfo> = withContext(Dispatchers.IO) {
         if (!forceRefresh && cachedApps != null && cachedIconStyle == iconStyle) {
-            return@withContext cachedApps!!
+            val hit = cachedApps!!
+            withContext(Dispatchers.Main) { onUpdate(hit) }
+            return@withContext hit
         }
 
         val ctx = context ?: return@withContext emptyList()
@@ -155,15 +216,21 @@ class AppRepository(
         val myPackageName = ctx.packageName
         val systemUsageMap = querySystemUsageScores()
 
-        val apps = resolveInfos
+        data class RawEntry(
+            val resolveInfo: ResolveInfo,
+            val cacheFile: File,
+            val appInfo: AppInfo
+        )
+
+        val rawEntries = resolveInfos
             .filter { it.activityInfo.packageName != myPackageName }
             .map { resolveInfo ->
                 val activityInfo = resolveInfo.activityInfo
                 val pkg = activityInfo.packageName
                 val label = resolveInfo.loadLabel(pm).toString()
-                val iconBitmap = resolveInfo.loadIcon(pm).toThemedImageBitmapOrNull(iconStyle, 144)
+                val cacheFile = iconCacheFile(ctx, iconStyle, pkg, activityInfo.name, activityInfo.applicationInfo?.sourceDir)
+                val cachedIcon = readCachedIcon(cacheFile)
 
-                // 手動カテゴリ設定があれば優先、なければ自動分類
                 val customCatName = usagePrefs.getString("cat_$pkg", null)
                 val category = if (customCatName != null) {
                     runCatching { AppCategory.valueOf(customCatName) }.getOrNull()
@@ -178,11 +245,11 @@ class AppRepository(
                 val ctxScore = computeSmoothedContextScore(pkg)
                 val sysScore = systemUsageMap[pkg] ?: 0L
 
-                AppInfo(
+                val appInfo = AppInfo(
                     packageName = pkg,
                     activityName = activityInfo.name,
                     label = label,
-                    iconBitmap = iconBitmap,
+                    iconBitmap = cachedIcon,
                     category = category,
                     launchCount = count,
                     lastLaunchTime = lastTime,
@@ -190,12 +257,70 @@ class AppRepository(
                     contextScore = ctxScore,
                     isHidden = isHidden
                 )
+                RawEntry(resolveInfo, cacheFile, appInfo)
             }
-            .sortedWith(usageComparator)
+            .sortedWith(compareBy<RawEntry, AppInfo>(usageComparator) { it.appInfo })
 
-        cachedApps = apps
+        val initialApps = rawEntries.map { it.appInfo }
+        cachedApps = initialApps
         cachedIconStyle = iconStyle
-        apps
+        withContext(Dispatchers.Main) { onUpdate(initialApps) }
+
+        // Phase 2: 未キャッシュのアイコンのみ優先順（上位から）で4並列デコード＆ディスクキャッシュ化
+        val missing = rawEntries.filter { it.appInfo.iconBitmap == null }
+        if (missing.isEmpty()) {
+            return@withContext initialApps
+        }
+
+        val semaphore = Semaphore(4)
+        suspend fun decodeBatch(batch: List<RawEntry>): Map<String, ImageBitmap> = coroutineScope {
+            batch.map { entry ->
+                async(Dispatchers.Default) {
+                    semaphore.withPermit {
+                        val bmp = entry.resolveInfo.loadIcon(pm).toThemedAndroidBitmapOrNull(iconStyle, 144)
+                        if (bmp != null) {
+                            writeCachedIcon(entry.cacheFile, bmp)
+                            "${entry.appInfo.packageName}:${entry.appInfo.activityName}" to bmp.asImageBitmap()
+                        } else {
+                            null
+                        }
+                    }
+                }
+            }.awaitAll().filterNotNull().toMap()
+        }
+
+        // 先に上位24件（ハニカム・ドロワー「よく使う」表示分）を最優先で反映
+        val priorityBatch = missing.take(24)
+        val remainingBatch = missing.drop(24)
+
+        val priorityIcons = decodeBatch(priorityBatch)
+        var latestApps = if (priorityIcons.isNotEmpty()) {
+            mergeIconsIntoCache(priorityIcons)
+        } else {
+            cachedApps ?: initialApps
+        }
+        withContext(Dispatchers.Main) { onUpdate(latestApps) }
+
+        if (remainingBatch.isNotEmpty()) {
+            val restIcons = decodeBatch(remainingBatch)
+            if (restIcons.isNotEmpty()) {
+                latestApps = mergeIconsIntoCache(restIcons)
+                withContext(Dispatchers.Main) { onUpdate(latestApps) }
+            }
+        }
+
+        latestApps
+    }
+
+    suspend fun getInstalledApps(
+        forceRefresh: Boolean = false,
+        iconStyle: IconStyle = IconStyle.MONOCHROME
+    ): List<AppInfo> {
+        var result: List<AppInfo> = emptyList()
+        loadInstalledApps(forceRefresh = forceRefresh, iconStyle = iconStyle) { updated ->
+            result = updated
+        }
+        return result
     }
 
     /**

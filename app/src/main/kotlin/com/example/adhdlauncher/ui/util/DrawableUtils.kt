@@ -56,7 +56,7 @@ val HexagonShape: Shape = object : Shape {
     }
 }
 
-fun Drawable?.toImageBitmapOrNull(maxSizePx: Int = 144): ImageBitmap? {
+fun Drawable?.toAndroidBitmapOrNull(maxSizePx: Int = 144): Bitmap? {
     if (this == null) return null
     return try {
         val rawWidth = if (intrinsicWidth > 0) intrinsicWidth else maxSizePx
@@ -65,31 +65,32 @@ fun Drawable?.toImageBitmapOrNull(maxSizePx: Int = 144): ImageBitmap? {
         val height = rawHeight.coerceAtMost(maxSizePx)
 
         if (this is BitmapDrawable && this.bitmap != null && this.bitmap.width <= maxSizePx && this.bitmap.height <= maxSizePx) {
-            return this.bitmap.asImageBitmap()
+            return this.bitmap
         }
 
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         setBounds(0, 0, canvas.width, canvas.height)
         draw(canvas)
-        bitmap.asImageBitmap()
+        bitmap
     } catch (_: Exception) {
         null
     }
 }
 
+fun Drawable?.toImageBitmapOrNull(maxSizePx: Int = 144): ImageBitmap? {
+    return toAndroidBitmapOrNull(maxSizePx)?.asImageBitmap()
+}
+
 /**
- * 外部アイコンパック無しで全アプリを Material You（単色・低刺激トーン）へシステム変換する
- * 1. Android 13 (API 33)+ で AdaptiveIconDrawable.monochrome が存在する場合は公式モノクロレイヤーを使用
- * 2. AdaptiveIconDrawable で monochrome が無い場合は background を除外し foreground のみを抽出して二重枠を防止
- * 3. それ以外のレガシーアイコンは輝度＋コントラスト抽出で単色化
+ * 外部アイコンパック無しで全アプリを Material You（単色・低刺激トーン）へシステム変換する（Bitmap 返却版）
  */
-fun Drawable?.toThemedImageBitmapOrNull(
+fun Drawable?.toThemedAndroidBitmapOrNull(
     style: IconStyle,
     maxSizePx: Int = 144
-): ImageBitmap? {
+): Bitmap? {
     if (this == null) return null
-    if (style == IconStyle.ORIGINAL) return toImageBitmapOrNull(maxSizePx)
+    if (style == IconStyle.ORIGINAL) return toAndroidBitmapOrNull(maxSizePx)
 
     val bgColor = (0xFF000000.toInt()) or style.bgHex
     val fgColor = (0xFF000000.toInt()) or style.fgHex
@@ -120,7 +121,7 @@ fun Drawable?.toThemedImageBitmapOrNull(
                 mutated.colorFilter = PorterDuffColorFilter(fgColor, PorterDuff.Mode.SRC_IN)
                 mutated.setBounds(inset, inset, maxSizePx - inset, maxSizePx - inset)
                 mutated.draw(canvas)
-                return outBitmap.asImageBitmap()
+                return outBitmap
             }
         }
 
@@ -132,38 +133,52 @@ fun Drawable?.toThemedImageBitmapOrNull(
         }
 
         val srcBitmap = Bitmap.createBitmap(maxSizePx, maxSizePx, Bitmap.Config.ARGB_8888)
-        val srcCanvas = Canvas(srcBitmap)
-        val inset = if (this is AdaptiveIconDrawable) {
-            (maxSizePx * -0.12f).toInt()
-        } else {
-            (maxSizePx * 0.16f).toInt()
-        }
-        targetDrawable.setBounds(inset, inset, maxSizePx - inset, maxSizePx - inset)
-        targetDrawable.draw(srcCanvas)
+        try {
+            val srcCanvas = Canvas(srcBitmap)
+            val inset = if (this is AdaptiveIconDrawable) {
+                (maxSizePx * -0.12f).toInt()
+            } else {
+                (maxSizePx * 0.16f).toInt()
+            }
+            targetDrawable.setBounds(inset, inset, maxSizePx - inset, maxSizePx - inset)
+            targetDrawable.draw(srcCanvas)
 
-        val r = Color.red(fgColor) / 255f
-        val g = Color.green(fgColor) / 255f
-        val b = Color.blue(fgColor) / 255f
+            val r = Color.red(fgColor) / 255f
+            val g = Color.green(fgColor) / 255f
+            val b = Color.blue(fgColor) / 255f
 
-        // 輝度抽出 + コントラスト強調 + テーマカラー合成行列
-        val lumR = 0.299f * 1.18f
-        val lumG = 0.587f * 1.18f
-        val lumB = 0.114f * 1.18f
-        val matrix = ColorMatrix(
-            floatArrayOf(
-                lumR * r, lumG * r, lumB * r, 0f, 10f * r,
-                lumR * g, lumG * g, lumB * g, 0f, 10f * g,
-                lumR * b, lumG * b, lumB * b, 0f, 10f * b,
-                0f, 0f, 0f, 1f, 0f
+            // 輝度抽出 + コントラスト強調 + テーマカラー合成行列
+            val lumR = 0.299f * 1.18f
+            val lumG = 0.587f * 1.18f
+            val lumB = 0.114f * 1.18f
+            val matrix = ColorMatrix(
+                floatArrayOf(
+                    lumR * r, lumG * r, lumB * r, 0f, 10f * r,
+                    lumR * g, lumG * g, lumB * g, 0f, 10f * g,
+                    lumR * b, lumG * b, lumB * b, 0f, 10f * b,
+                    0f, 0f, 0f, 1f, 0f
+                )
             )
-        )
 
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            colorFilter = ColorMatrixColorFilter(matrix)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                colorFilter = ColorMatrixColorFilter(matrix)
+            }
+            canvas.drawBitmap(srcBitmap, 0f, 0f, paint)
+        } finally {
+            srcBitmap.recycle()
         }
-        canvas.drawBitmap(srcBitmap, 0f, 0f, paint)
-        outBitmap.asImageBitmap()
+        outBitmap
     } catch (_: Exception) {
-        toImageBitmapOrNull(maxSizePx)
+        toAndroidBitmapOrNull(maxSizePx)
     }
+}
+
+/**
+ * 外部アイコンパック無しで全アプリを Material You（単色・低刺激トーン）へシステム変換する
+ */
+fun Drawable?.toThemedImageBitmapOrNull(
+    style: IconStyle,
+    maxSizePx: Int = 144
+): ImageBitmap? {
+    return toThemedAndroidBitmapOrNull(style, maxSizePx)?.asImageBitmap()
 }

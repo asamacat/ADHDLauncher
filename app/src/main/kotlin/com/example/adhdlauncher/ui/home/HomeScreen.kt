@@ -8,6 +8,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.provider.AlarmClock
+import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -79,6 +80,7 @@ import com.example.adhdlauncher.data.GlanceHeadlineKind
 import com.example.adhdlauncher.data.GlanceUiState
 import com.example.adhdlauncher.data.Handedness
 import com.example.adhdlauncher.data.LauncherPreferences
+import com.example.adhdlauncher.data.SettingsButtonAction
 import com.example.adhdlauncher.data.WidgetHorizontalAlignment
 import com.example.adhdlauncher.data.WidgetVerticalPosition
 import com.example.adhdlauncher.ui.util.HexagonShape
@@ -147,6 +149,7 @@ fun HomeScreen(
     val honeycombInnerRadiusDp by preferences.honeycombInnerRadiusDp.collectAsState()
     val honeycombOuterRadiusDp by preferences.honeycombOuterRadiusDp.collectAsState()
     val pinnedHoneycombPackages by preferences.pinnedHoneycombPackages.collectAsState()
+    val settingsButtonAction by preferences.settingsButtonAction.collectAsState()
 
     var isTrueBlack by remember(displayMode) { mutableStateOf(preferences.isTrueBlackActive()) }
 
@@ -577,12 +580,62 @@ fun HomeScreen(
                 }
             }
 
-            // 3. 下部検索バー兼ドロワー引き手 ＋ 設定ボタン
+            // 3. 下部検索バー兼ドロワー引き手 ＋ 設定ボタン（利き手に合わせて左右対称配置）
+            val localCtxForSettings = LocalContext.current
+            val handleSettingsButtonClick: () -> Unit = {
+                honeycombCenter = null
+                when (settingsButtonAction) {
+                    SettingsButtonAction.LAUNCHER_SETTINGS -> onOpenSettings()
+                    SettingsButtonAction.ANDROID_SETTINGS -> {
+                        runCatching {
+                            localCtxForSettings.startActivity(
+                                Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        }
+                    }
+                }
+            }
+            @Composable
+            fun HomeSettingsShortcutButton() {
+                Surface(
+                    shape = CircleShape,
+                    color = Color.Black.copy(alpha = 0.72f),
+                    contentColor = Color.White,
+                    modifier = Modifier
+                        .size(52.dp)
+                        .clip(CircleShape)
+                        .combinedClickable(
+                            onClick = handleSettingsButtonClick,
+                            onLongClick = {
+                                honeycombCenter = null
+                                onOpenSettings()
+                            }
+                        )
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Default.Settings,
+                            contentDescription = if (settingsButtonAction == SettingsButtonAction.ANDROID_SETTINGS) {
+                                "Android設定を開く（長押しでランチャー設定）"
+                            } else {
+                                "設定を開く"
+                            },
+                            tint = Color.White.copy(alpha = 0.85f),
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                if (handedness == Handedness.LEFT) {
+                    HomeSettingsShortcutButton()
+                }
+
                 Surface(
                     shape = RoundedCornerShape(24.dp),
                     color = Color.Black.copy(alpha = 0.72f),
@@ -628,29 +681,8 @@ fun HomeScreen(
                     }
                 }
 
-                // 設定ボタン（親指でワンタップ）
-                Surface(
-                    shape = CircleShape,
-                    color = Color.Black.copy(alpha = 0.72f),
-                    contentColor = Color.White,
-                    modifier = Modifier
-                        .size(52.dp)
-                        .clip(CircleShape)
-                        .combinedClickable(
-                            onClick = {
-                                honeycombCenter = null
-                                onOpenSettings()
-                            }
-                        )
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Default.Settings,
-                            contentDescription = "設定を開く",
-                            tint = Color.White.copy(alpha = 0.85f),
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
+                if (handedness == Handedness.RIGHT) {
+                    HomeSettingsShortcutButton()
                 }
             }
         }

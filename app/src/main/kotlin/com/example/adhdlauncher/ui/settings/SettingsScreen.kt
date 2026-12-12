@@ -98,12 +98,14 @@ import com.example.adhdlauncher.data.AppInfo
 import com.example.adhdlauncher.data.ClockPosition
 import com.example.adhdlauncher.data.DiscoverMode
 import com.example.adhdlauncher.data.DisplayMode
+import com.example.adhdlauncher.data.DrawerDefaultTab
 import com.example.adhdlauncher.data.DrawerSortOrder
 import com.example.adhdlauncher.data.GlanceDataSource
 import com.example.adhdlauncher.data.Handedness
 import com.example.adhdlauncher.data.IconStyle
 import com.example.adhdlauncher.data.LauncherPreferences
 import com.example.adhdlauncher.data.SearchProvider
+import com.example.adhdlauncher.data.SettingsButtonAction
 import com.example.adhdlauncher.data.WidgetHorizontalAlignment
 import com.example.adhdlauncher.data.WidgetVerticalPosition
 import com.example.adhdlauncher.ui.util.HexagonShape
@@ -546,6 +548,7 @@ private fun DrawerSettingsView(
     val closeDrawerOnLaunch by preferences.closeDrawerOnLaunch.collectAsState()
     val autoOpenKeyboard by preferences.autoOpenKeyboard.collectAsState()
     val sortOrder by preferences.drawerSortOrder.collectAsState()
+    val drawerDefaultTab by preferences.drawerDefaultTab.collectAsState()
     val columns by preferences.drawerColumns.collectAsState()
     val handedness by preferences.handedness.collectAsState()
     val categoryCustomNames by preferences.categoryCustomNames.collectAsState()
@@ -727,6 +730,28 @@ private fun DrawerSettingsView(
                 checked = closeDrawerOnLaunch,
                 onCheckedChange = { preferences.setCloseDrawerOnLaunch(it) }
             )
+
+            HorizontalDivider(
+                color = Color.White.copy(alpha = 0.08f),
+                modifier = Modifier.padding(vertical = 10.dp)
+            )
+
+            Text(
+                text = "ドロワーの初期タブ（最初に開くタブ）",
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                color = AccentCyan,
+                modifier = Modifier.padding(vertical = 6.dp)
+            )
+
+            DrawerDefaultTab.values().forEach { tab ->
+                CleanRadioRow(
+                    title = tab.label,
+                    subtitle = tab.description,
+                    selected = (drawerDefaultTab == tab),
+                    onClick = { preferences.setDrawerDefaultTab(tab) }
+                )
+            }
         }
 
         Spacer(modifier = Modifier.height(36.dp))
@@ -2748,6 +2773,7 @@ private fun GestureSettingsView(
     onBack: () -> Unit
 ) {
     val handedness by preferences.handedness.collectAsState()
+    val settingsButtonAction by preferences.settingsButtonAction.collectAsState()
     val swipeUpDrawer by preferences.gestureSwipeUpDrawer.collectAsState()
     val swipeDownSearch by preferences.gestureSwipeDownSearch.collectAsState()
     val swipeDownCloseDrawer by preferences.gestureSwipeDownCloseDrawer.collectAsState()
@@ -2835,6 +2861,28 @@ private fun GestureSettingsView(
                 subtitle = hand.description,
                 selected = (handedness == hand),
                 onClick = { preferences.setHandedness(hand) }
+            )
+        }
+
+        HorizontalDivider(
+            color = Color.White.copy(alpha = 0.1f),
+            modifier = Modifier.padding(vertical = 14.dp)
+        )
+
+        Text(
+            text = "設定（歯車）ボタンの起動先",
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+            color = AccentCyan,
+            modifier = Modifier.padding(vertical = 8.dp)
+        )
+
+        SettingsButtonAction.values().forEach { action ->
+            CleanRadioRow(
+                title = action.label,
+                subtitle = action.description,
+                selected = (settingsButtonAction == action),
+                onClick = { preferences.setSettingsButtonAction(action) }
             )
         }
 

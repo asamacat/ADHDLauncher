@@ -388,11 +388,27 @@ fun PullDownSearchScreen(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            // 5. 最下部（キーボード直上）: ピル型検索バー ＋ 右端「⋮」メニューボタン
+            // 5. 最下部（キーボード直上）: ピル型検索バー ＋ 利き手端「⋮」メニューボタン
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                if (handedness == Handedness.LEFT) {
+                    IconButton(
+                        onClick = {
+                            keyboardController?.hide()
+                            onOpenSearchSettings()
+                        }
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.MoreVert,
+                            contentDescription = "検索ページ設定",
+                            tint = Color.White.copy(alpha = 0.85f)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(6.dp))
+                }
+
                 Surface(
                     shape = RoundedCornerShape(28.dp),
                     color = Color.White.copy(alpha = 0.14f),
@@ -458,19 +474,20 @@ fun PullDownSearchScreen(
                     }
                 }
 
-                Spacer(modifier = Modifier.width(6.dp))
-
-                IconButton(
-                    onClick = {
-                        keyboardController?.hide()
-                        onOpenSearchSettings()
+                if (handedness == Handedness.RIGHT) {
+                    Spacer(modifier = Modifier.width(6.dp))
+                    IconButton(
+                        onClick = {
+                            keyboardController?.hide()
+                            onOpenSearchSettings()
+                        }
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.MoreVert,
+                            contentDescription = "検索ページ設定",
+                            tint = Color.White.copy(alpha = 0.85f)
+                        )
                     }
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.MoreVert,
-                        contentDescription = "検索ページ設定",
-                        tint = Color.White.copy(alpha = 0.85f)
-                    )
                 }
             }
         }

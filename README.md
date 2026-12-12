@@ -5,7 +5,7 @@
 [![Android CI](https://img.shields.io/badge/Android_CI-Gradle_9_%2F_JDK_17-3DDC84?logo=android)](.github/workflows/android-ci.yml)
 [![Min SDK](https://img.shields.io/badge/API-26%2B-blue)](app/build.gradle.kts)
 [![Target SDK](https://img.shields.io/badge/Target_SDK-36-brightgreen)](app/build.gradle.kts)
-[![Version](https://img.shields.io/badge/Version-v0.4.0-94A88B)](https://github.com/asamacat/ADHDLauncher/releases)
+[![Version](https://img.shields.io/badge/Version-v0.4.1-94A88B)](https://github.com/asamacat/ADHDLauncher/releases)
 [![License](https://img.shields.io/badge/License-Apache_2.0-orange.svg)](LICENSE)
 
 > **日本語概要**: ADHD傾向やスマホ依存（「無意識にSNSやショート動画を開いてしまうドーパミンループ」）を防ぐために設計された、完全無料・完全ローカルプライバシー・OLED省電力のミニマルAndroidホームアプリです。

@@ -267,12 +267,14 @@ fun LauncherMain(
         appRepository.transitionWindowMinutes = transitionWindowMinutes
     }
 
-    // 初回起動時・パッケージ変更時・アイコン変換スタイル変更時に一覧を更新
+    // 初回起動時・パッケージ変更時・アイコン変換スタイル変更時に2段階＋ディスクキャッシュで高速更新
     LaunchedEffect(packageChangeTrigger, iconStyle) {
-        apps = appRepository.getInstalledApps(
+        appRepository.loadInstalledApps(
             forceRefresh = packageChangeTrigger > 0,
             iconStyle = iconStyle
-        )
+        ) { updated ->
+            apps = updated
+        }
     }
 
     // 時間帯・月別バケットの境界を跨いだ際にもハニカム順を再計算

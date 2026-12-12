@@ -39,6 +39,17 @@ enum class DrawerSortOrder(val label: String) {
     ALPHABETICAL("名前順（50音・ABC順）")
 }
 
+enum class DrawerDefaultTab(val label: String, val description: String) {
+    RECENT_FREQUENT("よく使う", "利用頻度・直近起動の上位20件を最速表示します"),
+    FAVORITES("お気に入り", "ドロワー長押しで登録したお気に入りアプリだけを表示します"),
+    ALL("すべて", "インストール済みの全アプリ一覧を最初から表示します")
+}
+
+enum class SettingsButtonAction(val label: String, val description: String) {
+    LAUNCHER_SETTINGS("ランチャー設定（標準）", "歯車ボタンで ADHD Launcher の設定を開きます"),
+    ANDROID_SETTINGS("Android OS 設定", "歯車ボタンで端末の設定を開きます（長押しでランチャー設定）")
+}
+
 enum class SearchProvider(val label: String, val queryUrlPrefix: String) {
     GOOGLE("Google", "https://www.google.com/search?q="),
     DUCKDUCKGO("DuckDuckGo", "https://duckduckgo.com/?q="),
@@ -394,6 +405,35 @@ class LauncherPreferences(private val prefs: SharedPreferences) {
     )
     val homeWifiSsid: StateFlow<String> = _homeWifiSsid.asStateFlow()
 
+    private val _drawerDefaultTab = MutableStateFlow(
+        runCatching {
+            DrawerDefaultTab.valueOf(
+                prefs.getString(KEY_DRAWER_DEFAULT_TAB, DrawerDefaultTab.RECENT_FREQUENT.name)
+                    ?: DrawerDefaultTab.RECENT_FREQUENT.name
+            )
+        }.getOrDefault(DrawerDefaultTab.RECENT_FREQUENT)
+    )
+    val drawerDefaultTab: StateFlow<DrawerDefaultTab> = _drawerDefaultTab.asStateFlow()
+
+    private val _settingsButtonAction = MutableStateFlow(
+        runCatching {
+            SettingsButtonAction.valueOf(
+                prefs.getString(KEY_SETTINGS_BUTTON_ACTION, SettingsButtonAction.LAUNCHER_SETTINGS.name)
+                    ?: SettingsButtonAction.LAUNCHER_SETTINGS.name
+            )
+        }.getOrDefault(SettingsButtonAction.LAUNCHER_SETTINGS)
+    )
+    val settingsButtonAction: StateFlow<SettingsButtonAction> = _settingsButtonAction.asStateFlow()
+
+    private val _favoritePackages = MutableStateFlow(
+        (prefs.getString(KEY_FAVORITE_PACKAGES, "") ?: "")
+            .split(",")
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+    )
+    val favoritePackages: StateFlow<List<String>> = _favoritePackages.asStateFlow()
+
     private val _homeWidgetWidthPercent = MutableStateFlow(
         prefs.getInt(KEY_HOME_WIDGET_WIDTH_PERCENT, 100).coerceIn(40, 100)
     )
@@ -674,6 +714,40 @@ class LauncherPreferences(private val prefs: SharedPreferences) {
         val trimmed = ssid.trim()
         prefs.edit().putString(KEY_HOME_WIFI_SSID, trimmed).apply()
         _homeWifiSsid.value = trimmed
+    }
+
+    fun setDrawerDefaultTab(tab: DrawerDefaultTab) {
+        prefs.edit().putString(KEY_DRAWER_DEFAULT_TAB, tab.name).apply()
+        _drawerDefaultTab.value = tab
+    }
+
+    fun setSettingsButtonAction(action: SettingsButtonAction) {
+        prefs.edit().putString(KEY_SETTINGS_BUTTON_ACTION, action.name).apply()
+        _settingsButtonAction.value = action
+    }
+
+    fun setFavoritePackages(packages: List<String>) {
+        val cleaned = packages.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        prefs.edit().putString(KEY_FAVORITE_PACKAGES, cleaned.joinToString(",")).apply()
+        _favoritePackages.value = cleaned
+    }
+
+    /**
+     * お気に入り登録をトグルする（登録されたら true、解除されたら false を返す）
+     */
+    fun toggleFavoritePackage(packageName: String): Boolean {
+        val trimmed = packageName.trim()
+        if (trimmed.isBlank()) return false
+        val current = _favoritePackages.value.toMutableList()
+        return if (current.contains(trimmed)) {
+            current.remove(trimmed)
+            setFavoritePackages(current)
+            false
+        } else {
+            current.add(trimmed)
+            setFavoritePackages(current)
+            true
+        }
     }
 
     fun setHomeWidgetWidthPercent(percent: Int) {
@@ -1031,6 +1105,9 @@ class LauncherPreferences(private val prefs: SharedPreferences) {
         _countdownThresholdMinutes.value = 30
         _overuseThresholdMinutes.value = 45
         _homeWifiSsid.value = ""
+        _drawerDefaultTab.value = DrawerDefaultTab.RECENT_FREQUENT
+        _settingsButtonAction.value = SettingsButtonAction.LAUNCHER_SETTINGS
+        _favoritePackages.value = emptyList()
         _homeWidgetWidthPercent.value = 100
         _homeWidgetVerticalPosition.value = WidgetVerticalPosition.TOP
         _homeWidgetHorizontalAlignment.value = WidgetHorizontalAlignment.CENTER
@@ -1151,6 +1228,23 @@ class LauncherPreferences(private val prefs: SharedPreferences) {
         _countdownThresholdMinutes.value = prefs.getInt(KEY_COUNTDOWN_THRESHOLD_MINUTES, 30).coerceIn(5, 120)
         _overuseThresholdMinutes.value = prefs.getInt(KEY_OVERUSE_THRESHOLD_MINUTES, 45).coerceIn(10, 240)
         _homeWifiSsid.value = prefs.getString(KEY_HOME_WIFI_SSID, "") ?: ""
+        _drawerDefaultTab.value = runCatching {
+            DrawerDefaultTab.valueOf(
+                prefs.getString(KEY_DRAWER_DEFAULT_TAB, DrawerDefaultTab.RECENT_FREQUENT.name)
+                    ?: DrawerDefaultTab.RECENT_FREQUENT.name
+            )
+        }.getOrDefault(DrawerDefaultTab.RECENT_FREQUENT)
+        _settingsButtonAction.value = runCatching {
+            SettingsButtonAction.valueOf(
+                prefs.getString(KEY_SETTINGS_BUTTON_ACTION, SettingsButtonAction.LAUNCHER_SETTINGS.name)
+                    ?: SettingsButtonAction.LAUNCHER_SETTINGS.name
+            )
+        }.getOrDefault(SettingsButtonAction.LAUNCHER_SETTINGS)
+        _favoritePackages.value = (prefs.getString(KEY_FAVORITE_PACKAGES, "") ?: "")
+            .split(",")
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
         _homeWidgetWidthPercent.value = prefs.getInt(KEY_HOME_WIDGET_WIDTH_PERCENT, 100).coerceIn(40, 100)
         _homeWidgetVerticalPosition.value = runCatching {
             WidgetVerticalPosition.valueOf(
@@ -1463,6 +1557,9 @@ class LauncherPreferences(private val prefs: SharedPreferences) {
         private const val KEY_COUNTDOWN_THRESHOLD_MINUTES = "key_countdown_threshold_minutes"
         private const val KEY_OVERUSE_THRESHOLD_MINUTES = "key_overuse_threshold_minutes"
         private const val KEY_HOME_WIFI_SSID = "key_home_wifi_ssid"
+        private const val KEY_DRAWER_DEFAULT_TAB = "key_drawer_default_tab"
+        private const val KEY_SETTINGS_BUTTON_ACTION = "key_settings_button_action"
+        private const val KEY_FAVORITE_PACKAGES = "key_favorite_packages"
         private const val KEY_HOME_WIDGET_WIDTH_PERCENT = "key_home_widget_width_percent"
         private const val KEY_HOME_WIDGET_VERTICAL_POS = "key_home_widget_vertical_pos"
         private const val KEY_HOME_WIDGET_HORIZONTAL_ALIGN = "key_home_widget_horizontal_align"

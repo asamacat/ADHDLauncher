@@ -656,4 +656,31 @@ class LauncherPreferencesTest {
         assertEquals(45, preferences.overuseThresholdMinutes.value)
         assertEquals("", preferences.homeWifiSsid.value)
     }
+
+    @Test
+    fun testDrawerDefaultTabSettingsButtonAndFavorites_persistAndReset() {
+        assertEquals(DrawerDefaultTab.RECENT_FREQUENT, preferences.drawerDefaultTab.value)
+        assertEquals(SettingsButtonAction.LAUNCHER_SETTINGS, preferences.settingsButtonAction.value)
+        assertTrue(preferences.favoritePackages.value.isEmpty())
+
+        preferences.setDrawerDefaultTab(DrawerDefaultTab.FAVORITES)
+        preferences.setSettingsButtonAction(SettingsButtonAction.ANDROID_SETTINGS)
+        assertTrue(preferences.toggleFavoritePackage("com.example.one"))
+        assertTrue(preferences.toggleFavoritePackage("com.example.two"))
+        assertFalse(preferences.toggleFavoritePackage("com.example.one"))
+
+        assertEquals(DrawerDefaultTab.FAVORITES, preferences.drawerDefaultTab.value)
+        assertEquals(SettingsButtonAction.ANDROID_SETTINGS, preferences.settingsButtonAction.value)
+        assertEquals(listOf("com.example.two"), preferences.favoritePackages.value)
+
+        val reloaded = LauncherPreferences(fakePrefs)
+        assertEquals(DrawerDefaultTab.FAVORITES, reloaded.drawerDefaultTab.value)
+        assertEquals(SettingsButtonAction.ANDROID_SETTINGS, reloaded.settingsButtonAction.value)
+        assertEquals(listOf("com.example.two"), reloaded.favoritePackages.value)
+
+        preferences.resetAllSettings()
+        assertEquals(DrawerDefaultTab.RECENT_FREQUENT, preferences.drawerDefaultTab.value)
+        assertEquals(SettingsButtonAction.LAUNCHER_SETTINGS, preferences.settingsButtonAction.value)
+        assertTrue(preferences.favoritePackages.value.isEmpty())
+    }
 }
