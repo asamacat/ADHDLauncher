@@ -180,4 +180,27 @@ class GlanceEngineTest {
         )
         assertNull(cNull)
     }
+
+    @Test
+    fun testComputeForegroundMinutesByPackage_aggregatesExactTodaySessions() {
+        val startOfDay = millisAt(0, 0)
+        val now = millisAt(12, 0)
+
+        val events = listOf(
+            // Orphan pause before any resume today should be ignored
+            UsageEventSample("com.example.video", isForegroundStart = false, timestampMillis = startOfDay + 5 * 60_000L),
+            // Session 1: 10 min
+            UsageEventSample("com.example.video", isForegroundStart = true, timestampMillis = startOfDay + 60 * 60_000L),
+            UsageEventSample("com.example.video", isForegroundStart = false, timestampMillis = startOfDay + 70 * 60_000L),
+            // Session 2: 25 min
+            UsageEventSample("com.example.video", isForegroundStart = true, timestampMillis = startOfDay + 120 * 60_000L),
+            UsageEventSample("com.example.video", isForegroundStart = false, timestampMillis = startOfDay + 145 * 60_000L),
+            // Still-foreground app: started at 11:40 -> 20 min until now (12:00)
+            UsageEventSample("com.example.sns", isForegroundStart = true, timestampMillis = now - 20 * 60_000L)
+        )
+
+        val result = GlanceEngine.computeForegroundMinutesByPackage(events, startOfDay, now)
+        assertEquals(35, result["com.example.video"])
+        assertEquals(20, result["com.example.sns"])
+    }
 }

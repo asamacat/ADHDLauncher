@@ -193,7 +193,7 @@ fun DrawerScreen(
     }
 
     // ベースとなるフィルタ＆ソート済みリスト（非表示アプリを除外、日本語ローマ字・かな・漢字検索対応）
-    val sortedApps = remember(apps, searchQuery, selectedTab, sortOrder, showCategoryBar, favoritePackages) {
+    val sortedApps = remember(apps, searchQuery, selectedTab, sortOrder, showCategoryBar, favoritePackages, columns) {
         val visibleApps = apps.filter { !it.isHidden }
 
         val usageRanked = visibleApps.sortedWith(
@@ -217,7 +217,7 @@ fun DrawerScreen(
             visibleApps
         } else {
             when (val tab = selectedTab) {
-                DrawerTab.RecentFrequent -> usageRanked.take(20)
+                DrawerTab.RecentFrequent -> usageRanked.take((columns * 5).coerceIn(15, 25))
                 DrawerTab.Favorites -> {
                     val favSet = favoritePackages.toSet()
                     val byPkg = visibleApps.associateBy { it.packageName }
@@ -269,20 +269,7 @@ fun DrawerScreen(
         columns,
         handedness
     ) {
-        if (sortedApps.isEmpty()) return@remember emptyList()
-
-        sortedApps.chunked(columns).flatMap { chunk ->
-            val padded: List<AppInfo?> = if (chunk.size < columns) {
-                chunk + List(columns - chunk.size) { null }
-            } else {
-                chunk
-            }
-            if (handedness == Handedness.RIGHT) {
-                padded.reversed()
-            } else {
-                padded
-            }
-        }
+        arrangeDrawerGridSlots(sortedApps, columns, handedness)
     }
 
     Box(
@@ -773,5 +760,29 @@ fun AppGridItem(
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center
         )
+    }
+}
+
+/**
+ * ドロワーグリッドの行単位パディング＆利き手方向並び替え（Pure Kotlin テスト可能関数）
+ */
+internal fun arrangeDrawerGridSlots(
+    sortedApps: List<AppInfo>,
+    columns: Int,
+    handedness: Handedness
+): List<AppInfo?> {
+    if (sortedApps.isEmpty()) return emptyList()
+    val safeColumns = columns.coerceAtLeast(1)
+    return sortedApps.chunked(safeColumns).flatMap { chunk ->
+        val padded: List<AppInfo?> = if (chunk.size < safeColumns) {
+            chunk + List(safeColumns - chunk.size) { null }
+        } else {
+            chunk
+        }
+        if (handedness == Handedness.RIGHT) {
+            padded.reversed()
+        } else {
+            padded
+        }
     }
 }

@@ -457,10 +457,12 @@ fun LauncherMain(
                 },
                 onRefreshApps = {
                     scope.launch {
-                        apps = appRepository.getInstalledApps(
+                        appRepository.loadInstalledApps(
                             forceRefresh = true,
                             iconStyle = preferences.iconStyle.value
-                        )
+                        ) { updated ->
+                            apps = updated
+                        }
                     }
                 },
                 onClose = { isSettingsOpen = false }

@@ -91,7 +91,7 @@ fun PullDownSearchScreen(
     val candidateApps = remember(apps, includeHidden) {
         val base = if (includeHidden) apps else apps.filter { !it.isHidden }
         base.sortedWith(
-            compareByDescending<AppInfo> { it.launchCount }
+            compareByDescending<AppInfo> { it.contextScore * 3 + it.launchCount }
                 .thenByDescending { it.lastLaunchTime }
                 .thenByDescending { it.systemUsageScore }
                 .thenBy { it.label.lowercase() }

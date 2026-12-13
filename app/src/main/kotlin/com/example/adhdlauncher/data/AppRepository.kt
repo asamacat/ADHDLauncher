@@ -176,13 +176,26 @@ class AppRepository(
         }
     }
 
-    private fun mergeIconsIntoCache(iconMap: Map<String, ImageBitmap>): List<AppInfo> {
+    private fun cleanupStaleIconCache(ctx: Context, style: IconStyle, activeFileNames: Set<String>) {
+        runCatching {
+            val dir = File(ctx.cacheDir, "icon_cache/${style.name}")
+            dir.listFiles()?.forEach { file ->
+                if (file.isFile && file.name.endsWith(".png") && file.name !in activeFileNames) {
+                    file.delete()
+                }
+            }
+        }
+    }
+
+    private fun mergeIconsIntoCache(targetStyle: IconStyle, iconMap: Map<String, ImageBitmap>): List<AppInfo>? {
+        if (cachedIconStyle != targetStyle) return null
         val current = cachedApps ?: return emptyList()
         val updated = current.map { app ->
             val key = "${app.packageName}:${app.activityName}"
             val bmp = iconMap[key]
             if (bmp != null) app.copy(iconBitmap = bmp) else app
         }
+        if (cachedIconStyle != targetStyle) return null
         cachedApps = updated
         return updated
     }
@@ -266,9 +279,12 @@ class AppRepository(
         cachedIconStyle = iconStyle
         withContext(Dispatchers.Main) { onUpdate(initialApps) }
 
+        val activeCacheFileNames = rawEntries.map { it.cacheFile.name }.toSet()
+
         // Phase 2: 未キャッシュのアイコンのみ優先順（上位から）で4並列デコード＆ディスクキャッシュ化
         val missing = rawEntries.filter { it.appInfo.iconBitmap == null }
         if (missing.isEmpty()) {
+            cleanupStaleIconCache(ctx, iconStyle, activeCacheFileNames)
             return@withContext initialApps
         }
 
@@ -277,6 +293,7 @@ class AppRepository(
             batch.map { entry ->
                 async(Dispatchers.Default) {
                     semaphore.withPermit {
+                        if (cachedIconStyle != iconStyle) return@withPermit null
                         val bmp = entry.resolveInfo.loadIcon(pm).toThemedAndroidBitmapOrNull(iconStyle, 144)
                         if (bmp != null) {
                             writeCachedIcon(entry.cacheFile, bmp)
@@ -295,20 +312,29 @@ class AppRepository(
 
         val priorityIcons = decodeBatch(priorityBatch)
         var latestApps = if (priorityIcons.isNotEmpty()) {
-            mergeIconsIntoCache(priorityIcons)
+            mergeIconsIntoCache(iconStyle, priorityIcons) ?: return@withContext cachedApps ?: initialApps
         } else {
+            if (cachedIconStyle != iconStyle) return@withContext cachedApps ?: initialApps
             cachedApps ?: initialApps
         }
-        withContext(Dispatchers.Main) { onUpdate(latestApps) }
+        withContext(Dispatchers.Main) {
+            if (cachedIconStyle == iconStyle) onUpdate(latestApps)
+        }
 
-        if (remainingBatch.isNotEmpty()) {
+        if (remainingBatch.isNotEmpty() && cachedIconStyle == iconStyle) {
             val restIcons = decodeBatch(remainingBatch)
             if (restIcons.isNotEmpty()) {
-                latestApps = mergeIconsIntoCache(restIcons)
-                withContext(Dispatchers.Main) { onUpdate(latestApps) }
+                val merged = mergeIconsIntoCache(iconStyle, restIcons)
+                if (merged != null) {
+                    latestApps = merged
+                    withContext(Dispatchers.Main) {
+                        if (cachedIconStyle == iconStyle) onUpdate(latestApps)
+                    }
+                }
             }
         }
 
+        cleanupStaleIconCache(ctx, iconStyle, activeCacheFileNames)
         latestApps
     }
 

@@ -3,6 +3,7 @@ package com.example.adhdlauncher.data
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.AlarmManager
+import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
 import android.content.ContentUris
 import android.content.Context
@@ -236,24 +237,47 @@ class GlanceDataSource(private val context: Context) {
                 set(Calendar.MILLISECOND, 0)
             }
             val startOfDay = cal.timeInMillis
-            val statsMap = usm.queryAndAggregateUsageStats(startOfDay, nowMillis) ?: return null
             val candidateLabels = allApps
                 .asSequence()
                 .filter { !it.isHidden && it.category in OVERUSE_TARGET_CATEGORIES }
                 .associate { it.packageName to it.label }
+            if (candidateLabels.isEmpty()) return null
 
-            var bestLabel: String? = null
-            var bestMinutes = 0
-            for ((pkg, label) in candidateLabels) {
-                val stat = statsMap[pkg] ?: continue
-                if (stat.lastTimeUsed < startOfDay) continue
-                val mins = (stat.totalTimeInForeground / 60_000L).toInt()
-                if (mins > bestMinutes) {
-                    bestMinutes = mins
-                    bestLabel = label
+            val usageEvents = usm.queryEvents(startOfDay, nowMillis) ?: return null
+            val samples = mutableListOf<UsageEventSample>()
+            val event = UsageEvents.Event()
+            val isQPlus = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+
+            while (usageEvents.hasNextEvent()) {
+                usageEvents.getNextEvent(event)
+                val pkg = event.packageName ?: continue
+                if (pkg !in candidateLabels) continue
+
+                val isStart = if (isQPlus) {
+                    event.eventType == UsageEvents.Event.ACTIVITY_RESUMED
+                } else {
+                    @Suppress("DEPRECATION")
+                    event.eventType == UsageEvents.Event.MOVE_TO_FOREGROUND
+                }
+                val isEnd = if (isQPlus) {
+                    event.eventType == UsageEvents.Event.ACTIVITY_PAUSED ||
+                        event.eventType == UsageEvents.Event.ACTIVITY_STOPPED
+                } else {
+                    @Suppress("DEPRECATION")
+                    event.eventType == UsageEvents.Event.MOVE_TO_BACKGROUND
+                }
+
+                if (isStart) {
+                    samples.add(UsageEventSample(pkg, isForegroundStart = true, timestampMillis = event.timeStamp))
+                } else if (isEnd) {
+                    samples.add(UsageEventSample(pkg, isForegroundStart = false, timestampMillis = event.timeStamp))
                 }
             }
-            if (bestLabel != null && bestMinutes > 0) bestLabel to bestMinutes else null
+
+            val minutesMap = GlanceEngine.computeForegroundMinutesByPackage(samples, startOfDay, nowMillis)
+            val topEntry = minutesMap.maxByOrNull { it.value } ?: return null
+            val label = candidateLabels[topEntry.key] ?: return null
+            if (topEntry.value > 0) label to topEntry.value else null
         } catch (_: Exception) {
             null
         }

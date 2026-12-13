@@ -62,6 +62,12 @@ data class GlanceInputs(
     val nightTargetHour: Int = 23
 )
 
+data class UsageEventSample(
+    val packageName: String,
+    val isForegroundStart: Boolean,
+    val timestampMillis: Long
+)
+
 object GlanceEngine {
 
     fun timeLabel(epochMillis: Long): String {
@@ -195,5 +201,46 @@ object GlanceEngine {
         }
         val learned = candidates.learnedTopApp ?: return null
         return GlanceChip(learned, GlanceChipReason.LEARNED, "${chipPrefix(GlanceChipReason.LEARNED)} ${learned.label}")
+    }
+
+    /**
+     * UsageEvents のフォアグラウンド遷移列から本日のアプリ別利用時間（分）を集計する
+     * startOfDayMillis 以前の開始時刻は startOfDayMillis にクランプし、終了イベント未到達で現在も
+     * フォアグラウンド中のセッションは nowMillis まで加算する
+     */
+    fun computeForegroundMinutesByPackage(
+        events: List<UsageEventSample>,
+        startOfDayMillis: Long,
+        nowMillis: Long
+    ): Map<String, Int> {
+        if (nowMillis <= startOfDayMillis) return emptyMap()
+        val totalsMs = mutableMapOf<String, Long>()
+        val activeStartMs = mutableMapOf<String, Long>()
+
+        for (event in events) {
+            val ts = event.timestampMillis.coerceIn(startOfDayMillis, nowMillis)
+            if (event.isForegroundStart) {
+                if (!activeStartMs.containsKey(event.packageName)) {
+                    activeStartMs[event.packageName] = ts
+                }
+            } else {
+                val start = activeStartMs.remove(event.packageName) ?: continue
+                val delta = (ts - start).coerceAtLeast(0L)
+                if (delta > 0L) {
+                    totalsMs[event.packageName] = (totalsMs[event.packageName] ?: 0L) + delta
+                }
+            }
+        }
+
+        for ((pkg, start) in activeStartMs) {
+            val delta = (nowMillis - start).coerceAtLeast(0L)
+            if (delta > 0L) {
+                totalsMs[pkg] = (totalsMs[pkg] ?: 0L) + delta
+            }
+        }
+
+        return totalsMs
+            .mapValues { (_, ms) -> (ms / 60_000L).toInt() }
+            .filterValues { it > 0 }
     }
 }
